@@ -4,6 +4,19 @@ on:
   schedule:
     - cron: '30 3,11,19 * * *'
   workflow_dispatch:
+    inputs:
+      mode:
+        description: '操作模式：sync 同步（默认）/ cleanup 清理本脚本的策略与列表'
+        type: choice
+        options:
+          - sync
+          - cleanup
+        default: sync
+      confirm:
+        description: '仅 cleanup 模式需要：输入 DELETE_ADBLOCK 确认删除'
+        type: string
+        required: false
+        default: ''
 
 permissions:
   contents: read
@@ -34,4 +47,11 @@ jobs:
       - name: Install dependencies
         run: python -m pip install -r requirements.txt
       - name: Run sync script
+        if: github.event_name != 'workflow_dispatch' || inputs.mode != 'cleanup'
+        run: python sync_adblock.py
+      - name: Run cleanup script
+        if: github.event_name == 'workflow_dispatch' && inputs.mode == 'cleanup'
+        env:
+          SYNC_MODE: cleanup
+          SYNC_CLEANUP_CONFIRM: ${{ inputs.confirm }}
         run: python sync_adblock.py
