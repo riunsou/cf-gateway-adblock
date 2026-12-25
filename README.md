@@ -1,0 +1,2 @@
+# cf_sync_adblock
+同步拦截规则到cloudflare gateway域名列表与一条拦截策略
