@@ -227,7 +227,7 @@ def fetch_remote_version(bl: Source, timeout: int) -> Optional[str]:
 
 
 def parse_source(content: str) -> tuple[list[str], Optional[str]]:
-    """解析域名与版本号；域名排序返回，保证分片归属稳定。"""
+    """解析域名与版本号；域名统一转小写、去重并排序返回，保证分片归属稳定。"""
     domains: set[str] = set()
     version: Optional[str] = None
     for raw in content.splitlines():
@@ -238,7 +238,7 @@ def parse_source(content: str) -> tuple[list[str], Optional[str]]:
         if header is not None:
             version = version or header
         elif len(line) <= 253 and DOMAIN_RE.match(line):
-            domains.add(line)
+            domains.add(line.lower())
     return sorted(domains), version
 
 
