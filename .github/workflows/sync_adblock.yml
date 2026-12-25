@@ -37,6 +37,7 @@ jobs:
       SYNC_TIMEOUT: ${{ vars.SYNC_TIMEOUT }}
       SYNC_CONCURRENCY: ${{ vars.SYNC_CONCURRENCY }}
       SYNC_CHUNK_SIZE: ${{ vars.SYNC_CHUNK_SIZE }}
+      SYNC_MAX_LISTS: ${{ vars.SYNC_MAX_LISTS }}
       SYNC_CHECK_VERSIONS: ${{ vars.SYNC_CHECK_VERSIONS }}
       SYNC_REBUILD: ${{ vars.SYNC_REBUILD }}
     steps:
