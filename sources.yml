@@ -2,12 +2,12 @@
 # name: 源名称，必须唯一，会写入策略描述与日志
 # urls: 按顺序尝试，首个可访问地址即停止；仅支持纯域名单（每行一个域名）
 sources:
-  - name: Hagezi Pro Plus
+  - name: Hagezi Pro
     urls:
-      - https://hagezi-mirror.dnsbunker.org/wildcard/pro.plus-onlydomains.txt
-      - https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/pro.plus-onlydomains.txt
-      - https://gitlab.com/hagezi/mirror/-/raw/main/dns-blocklists/wildcard/pro.plus-onlydomains.txt
-      - https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/pro.plus-onlydomains.txt
+      - https://hagezi-mirror.dnsbunker.org/wildcard/pro-onlydomains.txt
+      - https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/pro-onlydomains.txt
+      - https://gitlab.com/hagezi/mirror/-/raw/main/dns-blocklists/wildcard/pro-onlydomains.txt
+      - https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/pro-onlydomains.txt
 
   # 中文站点与 App 广告补充
   - name: anti-AD
