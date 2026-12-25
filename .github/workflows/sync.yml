@@ -1,4 +1,4 @@
-name: Sync Adblock
+name: Sync
 
 on:
   schedule:
