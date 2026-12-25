@@ -1,0 +1,40 @@
+name: Sync Adblock
+
+on:
+  schedule:
+    - cron: '30 3,11,19 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# 与 cleanup.yml 共用并发组，确保同步与清理不会同时执行
+concurrency:
+  group: adblock-gateway
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Sync Adblock
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # 在仓库 Settings -> Secrets and variables -> Actions 中配置
+      CF_API_TOKEN: ${{ secrets.CF_API_TOKEN }}
+      CF_ACCOUNT_ID: ${{ secrets.CF_ACCOUNT_ID }}
+      # 以下为可选 Variables，未配置时使用脚本内默认值
+      SYNC_TIMEOUT: ${{ vars.SYNC_TIMEOUT }}
+      SYNC_CONCURRENCY: ${{ vars.SYNC_CONCURRENCY }}
+      SYNC_CHUNK_SIZE: ${{ vars.SYNC_CHUNK_SIZE }}
+      SYNC_NAME: ${{ vars.SYNC_NAME }}
+      SYNC_CHECK_VERSIONS: ${{ vars.SYNC_CHECK_VERSIONS }}
+      SYNC_REBUILD: ${{ vars.SYNC_REBUILD }}
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: '3.14'
+      - name: Install dependencies
+        run: python -m pip install -r requirements.txt
+      - name: Run sync script
+        run: python -u sync.py
