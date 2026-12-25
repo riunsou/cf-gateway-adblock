@@ -27,7 +27,7 @@ import requests
 import yaml
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-log = logging.getLogger("sync-adblock")
+log = logging.getLogger("adblock-gateway")
 
 # 每个 Gateway 列表承载的域名数量（默认值，可用 SYNC_CHUNK_SIZE 覆盖）
 CHUNK_SIZE = 1000
@@ -44,11 +44,9 @@ REQUEST_INTERVAL = 0.5
 POLICY_NAME = "Gateway Adblock"
 # 1-9999 预留给自定义策略，数值越小优先级越高
 POLICY_PRIORITY = 10000
-# 由 POLICY_NAME 按 _slug 规则生成，修改 POLICY_NAME 时需同步调整
-# 分片编号使用 4 位补零，从 0001 开始：Gateway_Adblock_List_0001、0002...
-LIST_PREFIX = "Gateway_Adblock_List_"
-# 手动清理模式必须输入该确认短语，防止误触发删除
-CLEANUP_CONFIRM_PHRASE = "DELETE_ADBLOCK"
+# 列表名称前缀默认值，可通过环境变量 SYNC_LIST_PREFIX 配置
+# 最终列表名称为 前缀 + 4 位编号：默认 adblock_0001、adblock_0002...
+DEFAULT_LIST_PREFIX = "adblock_"
 
 # Hagezi 与 anti-AD 的版本头格式
 VERSION_HEADERS = ("# Version:", "#VER=")
@@ -93,10 +91,9 @@ class Config:
     concurrency: int = 5
     chunk_size: int = CHUNK_SIZE
     max_lists: int = 0
+    list_prefix: str = DEFAULT_LIST_PREFIX
     rebuild: bool = False
     check_versions: bool = True
-    mode: str = "sync"
-    cleanup_confirm: str = ""
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -126,9 +123,11 @@ class Config:
         if max_lists < 0:
             raise SystemExit("环境变量 SYNC_MAX_LISTS 不能小于 0（0 表示不限制）")
 
-        mode = os.environ.get("SYNC_MODE", "sync").strip().lower() or "sync"
-        if mode not in ("sync", "cleanup"):
-            raise SystemExit(f"环境变量 SYNC_MODE 仅支持 sync 或 cleanup，当前值: {mode}")
+        list_prefix = os.environ.get("SYNC_LIST_PREFIX", "").strip() or DEFAULT_LIST_PREFIX
+        if any(char.isspace() for char in list_prefix):
+            raise SystemExit("环境变量 SYNC_LIST_PREFIX 不能包含空白字符")
+        if len(list_prefix) > 46:
+            raise SystemExit("环境变量 SYNC_LIST_PREFIX 过长（列表名称上限 50 字符，编号占 4 位）")
 
         return cls(
             token=token,
@@ -137,10 +136,9 @@ class Config:
             concurrency=concurrency,
             chunk_size=chunk_size,
             max_lists=max_lists,
+            list_prefix=list_prefix,
             rebuild=_env_bool("SYNC_REBUILD", False),
             check_versions=_env_bool("SYNC_CHECK_VERSIONS", True),
-            mode=mode,
-            cleanup_confirm=os.environ.get("SYNC_CLEANUP_CONFIRM", "").strip(),
         )
 
 
@@ -533,8 +531,8 @@ def _retry_after(response: aiohttp.ClientResponse, fallback: int) -> int:
 # ── 同步逻辑：统一的去重列表池 + 单一策略 ─────────────────────────────────────
 
 
-def _chunk_number(lst: dict) -> int:
-    suffix = lst["name"][len(LIST_PREFIX):]
+def _chunk_number(lst: dict, list_prefix: str) -> int:
+    suffix = lst["name"][len(list_prefix):]
     return int(suffix) if suffix.isdigit() else 999_999
 
 
@@ -567,12 +565,13 @@ async def delete_lists(api: GatewayAPI, lists: Sequence[dict]) -> int:
 
 
 async def create_lists(api: GatewayAPI, parts: Sequence[Sequence[str]],
-                       first_number: int, total_hint: int) -> list[str]:
+                       first_number: int, total_hint: int,
+                       list_prefix: str) -> list[str]:
     """按分片批量创建列表；任一片失败即中止，避免策略引用不完整数据。"""
     if not parts:
         return []
     total = len(parts)
-    log.info("开始创建 %s 个分片列表...", total)
+    log.info("开始创建 %s 个分片列表（前缀 %s）...", total, list_prefix)
     progress_step = max(1, total // 10)
     completed = 0
 
@@ -581,7 +580,7 @@ async def create_lists(api: GatewayAPI, parts: Sequence[Sequence[str]],
         number = first_number + offset
         try:
             return await api.create_list(
-                f"{LIST_PREFIX}{number:04d}",
+                f"{list_prefix}{number:04d}",
                 f"{POLICY_NAME} chunk {number:04d}/{total_hint:04d}",
                 part,
             )
@@ -646,7 +645,7 @@ async def apply_patches(api: GatewayAPI, patches: dict[str, dict[str, list[str]]
 
 
 async def cleanup_stale(api: GatewayAPI, lists: Sequence[dict],
-                        rules: Sequence[dict]) -> tuple[bool, int]:
+                        rules: Sequence[dict], list_prefix: str) -> tuple[bool, int]:
     """清理未被任何策略引用的孤儿分片，返回 (是否有删除成功, 失败数量)。"""
     log.info("检查孤儿分片...")
     # 任何策略（含用户自定义策略）引用的列表都保留；Cloudflare 列表 ID 带连字符
@@ -655,7 +654,7 @@ async def cleanup_stale(api: GatewayAPI, lists: Sequence[dict],
         referenced.update(re.findall(r"\$([\w-]+)", str(rule.get("traffic", ""))))
     orphans = [
         lst for lst in lists
-        if lst["name"].startswith(LIST_PREFIX) and lst["id"] not in referenced
+        if lst["name"].startswith(list_prefix) and lst["id"] not in referenced
     ]
     if not orphans:
         log.info("未发现孤儿分片")
@@ -663,31 +662,6 @@ async def cleanup_stale(api: GatewayAPI, lists: Sequence[dict],
     log.info("删除孤儿分片 %s 个", len(orphans))
     deleted = await delete_lists(api, orphans)
     return deleted > 0, len(orphans) - deleted
-
-
-async def cleanup_all(api: GatewayAPI, rules: Sequence[dict],
-                      lists: Sequence[dict]) -> int:
-    """删除本脚本管理的策略与全部分片列表，返回失败项数量。"""
-    failures = 0
-    policy = next((rule for rule in rules if rule["name"] == POLICY_NAME), None)
-    if policy:
-        log.info("删除策略: %s", POLICY_NAME)
-        try:
-            await api.delete_rule(policy["id"])
-            log.info("已删除策略: %s", POLICY_NAME)
-        except CloudflareAPIError as exc:
-            log.error("删除策略失败: %s", exc)
-            failures += 1
-    else:
-        log.info("策略 %s 不存在，跳过", POLICY_NAME)
-
-    owned = [lst for lst in lists if lst["name"].startswith(LIST_PREFIX)]
-    if not owned:
-        log.info("未发现 %s* 列表", LIST_PREFIX)
-        return failures
-    deleted = await delete_lists(api, owned)
-    log.info("已删除列表 %s/%s", deleted, len(owned))
-    return failures + (len(owned) - deleted)
 
 
 async def upsert_policy(api: GatewayAPI, list_ids: Sequence[str], domain_count: int,
@@ -729,10 +703,10 @@ async def sync(api: GatewayAPI, config: Config, cached_lists: Sequence[dict],
     target, versions = load_targets(config, sources)
     log.info("目标域名 %s 个，分片大小 %s", f"{len(target):,}", config.chunk_size)
     existing = sorted(
-        (lst for lst in cached_lists if lst["name"].startswith(LIST_PREFIX)),
-        key=_chunk_number,
+        (lst for lst in cached_lists if lst["name"].startswith(config.list_prefix)),
+        key=lambda lst: _chunk_number(lst, config.list_prefix),
     )
-    log.info("发现 %s 个现有分片列表", len(existing))
+    log.info("发现 %s 个现有分片列表（前缀 %s）", len(existing), config.list_prefix)
     # 调小 SYNC_CHUNK_SIZE 后，旧分片可能超过新上限；此时重建以重新均匀分片
     oversized = any(
         isinstance(lst.get("count"), int) and lst["count"] > config.chunk_size
@@ -767,7 +741,8 @@ async def rebuild_all(api: GatewayAPI, target: Sequence[str], versions: dict[str
 
     await delete_lists(api, existing)
     parts = chunks(target, chunk_size)
-    new_ids = await create_lists(api, parts, first_number=1, total_hint=len(parts))
+    new_ids = await create_lists(api, parts, first_number=1, total_hint=len(parts),
+                                 list_prefix=config.list_prefix)
     await upsert_policy(api, new_ids, len(target), known, versions, sources, config)
     return len(target), len(new_ids)
 
@@ -863,11 +838,12 @@ async def diff_sync(api: GatewayAPI, target: Sequence[str], versions: dict[str, 
 
     new_ids: list[str] = []
     if to_add:
-        numbers = [_chunk_number(lst) for lst in existing]
+        numbers = [_chunk_number(lst, config.list_prefix) for lst in existing]
         last = max((num for num in numbers if num < 999_999), default=0)
         parts = chunks(to_add, chunk_size)
         new_ids = await create_lists(api, parts, first_number=last + 1,
-                                     total_hint=last + len(parts))
+                                     total_hint=last + len(parts),
+                                     list_prefix=config.list_prefix)
 
     # 6. 先更新策略（移除对空分片的引用），再删除被排空的分片
     survivors = [lst["id"] for lst in existing if capacity.get(lst["id"], 0) > 0]
@@ -883,35 +859,8 @@ async def diff_sync(api: GatewayAPI, target: Sequence[str], versions: dict[str, 
 # ── 入口 ─────────────────────────────────────────────────────────────────────
 
 
-async def run_cleanup(config: Config) -> int:
-    """手动清理模式：确认短语匹配后删除本脚本的策略与全部列表。"""
-    if config.cleanup_confirm != CLEANUP_CONFIRM_PHRASE:
-        log.error("清理模式需要设置 SYNC_CLEANUP_CONFIRM=%s", CLEANUP_CONFIRM_PHRASE)
-        return 1
-
-    log.info("开始清理模式: 策略 %s 与 %s* 列表", POLICY_NAME, LIST_PREFIX)
-    headers = {"Authorization": f"Bearer {config.token}"}
-    async with aiohttp.ClientSession(headers=headers) as session:
-        api = GatewayAPI(session, config)
-        log.info("获取现有 Gateway 规则与列表...")
-        try:
-            rules, lists = await api.rules(), await api.lists()
-        except CloudflareAPIError as exc:
-            log.error("获取现有规则/列表失败: %s", exc)
-            return 1
-        log.info("现有资源: %s 条规则，%s 个列表", len(rules), len(lists))
-        failures = await cleanup_all(api, rules, lists)
-    if failures:
-        log.error("清理完成但仍有 %s 项失败，请查看日志", failures)
-        return 1
-    log.info("清理完成：已删除策略 %s 与全部 %s* 列表，下次同步将重新创建", POLICY_NAME, LIST_PREFIX)
-    return 0
-
-
 async def main() -> int:
     config = Config.from_env()
-    if config.mode == "cleanup":
-        return await run_cleanup(config)
     try:
         sources = load_sources()
         validate_sources(sources)
@@ -919,8 +868,9 @@ async def main() -> int:
         log.error("%s", exc)
         return 1
     started = time.time()
-    log.info("Gateway 同步开始: rebuild=%s check_versions=%s concurrency=%s chunk_size=%s",
-             config.rebuild, config.check_versions, config.concurrency, config.chunk_size)
+    log.info("Gateway 同步开始: rebuild=%s check_versions=%s concurrency=%s chunk_size=%s list_prefix=%s",
+             config.rebuild, config.check_versions, config.concurrency,
+             config.chunk_size, config.list_prefix)
     log.info("已加载上游源: %s", " + ".join(source.name for source in sources))
 
     headers = {"Authorization": f"Bearer {config.token}"}
@@ -935,7 +885,9 @@ async def main() -> int:
         log.info("现有资源: %s 条规则，%s 个列表", len(rules), len(lists))
 
         # 每次运行都先清理未被任何策略引用的孤儿分片
-        cleanup_changed, cleanup_failures = await cleanup_stale(api, lists, rules)
+        cleanup_changed, cleanup_failures = await cleanup_stale(
+            api, lists, rules, config.list_prefix
+        )
         if cleanup_failures:
             log.error("孤儿分片清理失败 %s 个", cleanup_failures)
         if cleanup_changed:
