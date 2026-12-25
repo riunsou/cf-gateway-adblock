@@ -247,7 +247,9 @@ echo $?
 
 | 现象                                              | 排查方向                                                                                                |
 | ----------------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| `缺少环境变量 CF_API_TOKEN 或 CF_ACCOUNT_ID`           | 配置 Secrets 后重新运行；变量名必须与 README 完全一致                                                                 |
+| `缺少环境变量: CF_API_TOKEN/CF_ACCOUNT_ID`            | 配置 Secrets 后重新运行；变量名必须与 README 完全一致，且值不能为空或纯空白                                                      |
+| `CF_ACCOUNT_ID 应为 32 位十六进制 Account ID`          | 重新复制 Account ID，确认不是 Zone ID 或带有多余字符                                                                |
+| `CF_API_TOKEN 不能包含空白字符`                         | 重新复制 Token，确保没有换行或空格                                                                                |
 | `环境变量 SYNC_* 必须为整数/true 或 false`                | 检查 Repository Variables 的值，留空即可使用默认值                                                                |
 | `sources.yml 存在重复的源名称`、`顶层必须包含非空的 sources 列表` 等 | 检查 `sources.yml` 的 YAML 缩进与字段：`sources` 非空、每项含唯一的 `name` 与非空 `urls`，URL 以 `http://` 或 `https://` 开头 |
 | HTTP `401` / `403`                              | 检查 Token 是否有效、是否具备 `Zero Trust: Write` 权限、Account ID 是否正确                                           |
