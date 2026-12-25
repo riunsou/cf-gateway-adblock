@@ -1,0 +1,17 @@
+# 直接依赖
+requests==2.34.2
+aiohttp==3.14.5
+PyYAML==6.0.5
+
+# 传递依赖（按 Python 3.14 / manylinux x86_64 解析锁定）
+aiohappyeyeballs==2.7.1
+aiosignal==1.4.0
+attrs==26.1.0
+certifi==2026.11.20
+charset-normalizer==3.5.3
+frozenlist==1.8.0
+idna==3.22
+multidict==7.3.0
+propcache==0.5.4
+urllib3==2.8.1
+yarl==1.25.1
