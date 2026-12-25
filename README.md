@@ -1,22 +1,24 @@
 # Cloudflare Gateway Adblock Sync
 
-使用单个同步脚本和单个 GitHub Actions workflow，将多个上游域名黑名单合并去重后，同步为 Cloudflare Gateway 的域名列表与一条拦截策略。
+使用独立的同步脚本与清理脚本，以及各自独立的 GitHub Actions workflow，将多个上游域名黑名单合并去重后，同步为 Cloudflare Gateway 的域名列表与一条拦截策略。
 
 - 合并来源：`Hagezi Pro` + `anti-AD`
 - Gateway 策略：`Gateway Adblock`（优先级 `10000`）
-- Gateway 列表：`Gateway_Adblock_List_0001`、`Gateway_Adblock_List_0002` …（4 位补零）
+- Gateway 列表：默认 `adblock_0001`、`adblock_0002` …（前缀由 `SYNC_LIST_PREFIX` 自定义，4 位补零）
 - 去重后单池管理：所有来源共用一个分片列表池，避免重复域名占用多份配额
 - 默认按版本头判断是否需要同步，未变化时跳过全量下载与差异计算
 
 ## 文件说明
 
-| 文件                                   | 作用                                   |
-| ------------------------------------ | ------------------------------------ |
-| `sync_adblock.py`                    | 同步脚本，负责下载、合并、去重、差异更新与孤儿分片清理          |
-| `sources.yml`                        | 上游域名黑名单配置（源名称、主地址与备用地址），无需修改脚本即可增删来源 |
-| `.github/workflows/sync_adblock.yml` | 唯一的同步 workflow，支持定时与手动触发             |
-| `requirements.txt`                   | 固定 Python 依赖版本（直接依赖与传递依赖全部锁定）        |
-| `README.md`                          | 本使用说明                                |
+| 文件                                      | 作用                                         |
+| --------------------------------------- | ------------------------------------------ |
+| `sync_adblock.py`                       | 同步脚本：下载合并去重、版本判定、差异更新、孤儿分片清理               |
+| `cleanup_adblock.py`                    | 清理脚本：校验确认短语后删除本脚本管理的策略与列表                  |
+| `sources.yml`                           | 上游域名黑名单配置（源名称、主地址与备用地址），无需修改脚本即可增删来源       |
+| `.github/workflows/sync_adblock.yml`    | 同步 workflow（`Sync Adblock`），定时与手动触发        |
+| `.github/workflows/cleanup_adblock.yml` | 清理 workflow（`Cleanup Adblock`），仅手动触发并需确认短语 |
+| `requirements.txt`                      | 固定 Python 依赖版本（直接依赖与传递依赖全部锁定）              |
+| `README.md`                             | 本使用说明                                      |
 
 ## 前置条件
 
@@ -50,7 +52,7 @@
    - 也可使用账户级令牌：**Manage Account → Account API tokens**（需要超级管理员权限）；本脚本两种令牌均可用，推荐上面的用户令牌路径，操作更通用。
 2. 点击 **Create Token**（创建令牌）。
 3. 选择 **Start from scratch（从零开始 / 创建自定义令牌）**，不要选仅带 DNS/Workers 权限的模板。
-4. 填写令牌名称，例如 `sync-adblock`。
+4. 填写令牌名称，例如 `adblock-gateway`。
 5. 配置权限（Permissions / Policies）：
    - 选择 **Account（账户）** 策略类别，资源范围选择 **Include → 你的账号**（只授权当前账号）；
    - 权限选择 **Zero Trust → Edit**（API 文档中的 `Zero Trust Write`，包含列表和 Gateway 规则的读取、创建、更新、删除）；
@@ -96,50 +98,53 @@ curl -sS "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT_ID/gateway/l
 
 ### Variables（可选，未配置或留空时使用脚本默认值）
 
-| 名称                    | 默认值     | 说明                                         |
-| --------------------- | ------- | ------------------------------------------ |
-| `SYNC_TIMEOUT`        | `30`    | 单个 HTTP 请求超时（秒），必须大于 0                     |
-| `SYNC_CONCURRENCY`    | `5`     | 并发 API 请求数，必须大于 0                          |
-| `SYNC_CHUNK_SIZE`     | `1000`  | 每个分片列表的域名数量，范围 `1`–`5000`                  |
-| `SYNC_MAX_LISTS`      | `0`     | 最多允许生成的分片列表数量，`0` 表示不限制；超出时按字典序截断多余域名并输出警告 |
-| `SYNC_CHECK_VERSIONS` | `true`  | `true` 按上游版本头决定是否同步；`false` 每次运行都同步        |
-| `SYNC_REBUILD`        | `false` | `true` 时删除现有策略与分片并全量重建（谨慎使用）               |
+| 名称                    | 默认值        | 说明                                                           |
+| --------------------- | ---------- | ------------------------------------------------------------ |
+| `SYNC_TIMEOUT`        | `30`       | 单个 HTTP 请求超时（秒），必须大于 0                                       |
+| `SYNC_CONCURRENCY`    | `5`        | 并发 API 请求数，必须大于 0                                            |
+| `SYNC_CHUNK_SIZE`     | `1000`     | 每个分片列表的域名数量，范围 `1`–`5000`                                    |
+| `SYNC_MAX_LISTS`      | `0`        | 最多允许生成的分片列表数量，`0` 表示不限制；超出时按字典序截断多余域名并输出警告                   |
+| `SYNC_LIST_PREFIX`    | `adblock_` | 分片列表名前缀，列表名为 `{前缀}0001`…；不能包含空白，长度 ≤ 46（默认生成 `adblock_0001`） |
+| `SYNC_CHECK_VERSIONS` | `true`     | `true` 按上游版本头决定是否同步；`false` 每次运行都同步                          |
+| `SYNC_REBUILD`        | `false`    | `true` 时删除现有策略与分片并全量重建（谨慎使用）                                 |
 
 支持布尔写法：`true/false`、`1/0`、`yes/no`、`on/off`。
 
 ## 工作流说明
 
-`.github/workflows/sync_adblock.yml` 是唯一的 workflow：
+仓库包含两个 workflow，共用 `concurrency: adblock-gateway`，确保同步与清理不会同时执行。
+
+### Sync Adblock（`.github/workflows/sync_adblock.yml`）
 
 - 定时：`cron: '30 3,11,19 * * *'`（UTC 03:30、11:30、19:30，即北京时间 11:30、19:30、次日 03:30）
   - 对应 Hagezi mirror 每天 03:00 / 11:00 / 19:00 UTC 左右的构建
   - 覆盖 anti-AD 每 3 天约 18:30 UTC 的更新
-- 手动：`Actions → Sync Adblock → Run workflow`
-- Runner：`ubuntu-latest`，Python `3.14`
-- 并发保护：`concurrency: sync-adblock`，避免定时与手动同时执行
-- 超时：`30` 分钟
+- 手动：`Actions → Sync Adblock → Run workflow`（无输入项）
+- Runner：`ubuntu-latest`，Python `3.14`；超时 `30` 分钟
+- job：`Sync Adblock`，步骤为 checkout → setup-python → `pip install -r requirements.txt` → `python -u sync_adblock.py`
+- 环境变量：`CF_API_TOKEN`、`CF_ACCOUNT_ID` 以及全部 `SYNC_*` Variables（见上表）
 - 安装依赖：`python -m pip install -r requirements.txt`（版本全部锁定）
 
 > GitHub 定时任务使用 UTC 时间，且高负载时可能延迟；workflow 必须位于默认分支。  
-> 需要手动全量重建时，临时将仓库变量 `SYNC_REBUILD` 设为 `true`，执行一次 `workflow_dispatch` 后再改回 `false`。
+> 需要手动全量重建时，临时将仓库变量 `SYNC_REBUILD` 设为 `true`，手动触发一次 Sync Adblock 后再改回 `false`。
 
-### 手动清理模式（可选）
+### Cleanup Adblock（`.github/workflows/cleanup_adblock.yml`）
 
-同一 workflow 支持手动清空本脚本管理的策略与列表，仅在 `workflow_dispatch` 显式选择并确认时执行，定时任务永远只会运行同步模式：
+仅手动触发，表单只有 `confirm` 一个输入：
 
-1. 进入仓库 **Actions → Sync Adblock → Run workflow**。
-2. `mode` 选择 `cleanup`。
-3. `confirm` 输入确认短语 `DELETE_ADBLOCK`（区分大小写）。
-4. 点击 **Run workflow**。
+1. 进入仓库 **Actions → Cleanup Adblock → Run workflow**。
+2. `confirm` 输入 `DELETE_ADBLOCK`（区分大小写）。
+3. 点击 **Run workflow**，job `Cleanup Adblock` 运行 `python -u cleanup_adblock.py`。
 
 执行内容与安全约束：
 
-- 先删除策略 `Gateway Adblock`，再删除全部 `Gateway_Adblock_List_*` 列表；不会触碰其它自定义策略或列表
+- 先删除策略 `Gateway Adblock`，再删除前缀 `SYNC_LIST_PREFIX`（默认 `adblock_`）匹配的全部分片列表；不会触碰其它自定义策略或列表
 - 若删除策略失败，列表通常也会因仍被引用而删除失败，脚本最终返回退出码 `1` 并输出失败原因
-- `confirm` 未填写或输入错误时，脚本在调用任何 Cloudflare API 前即报错退出，不做任何修改
-- 定时任务只会执行 `Run sync script` 步骤，不会读取或等待 `workflow_dispatch` 的输入；`Run cleanup script` 步骤仅在手动触发且 `mode=cleanup` 时才会运行
-- 清理完成后 DNS 防护会失效，直到下一次同步（手动以 `mode=sync` 运行，或等待下一次定时任务）重新创建策略与分片
-- 本地也可执行：`SYNC_MODE=cleanup SYNC_CLEANUP_CONFIRM=DELETE_ADBLOCK python sync_adblock.py`
+- `CLEANUP_CONFIRM` 未设置或不是 `DELETE_ADBLOCK` 时，脚本在调用任何 Cloudflare API 前即报错退出
+- 清理 workflow 只传递 `CF_API_TOKEN`、`CF_ACCOUNT_ID`、`SYNC_LIST_PREFIX`、`CLEANUP_CONFIRM` 四项环境变量，其余使用脚本默认值（超时 30 秒、并发 5）
+- 与同步 workflow 共用并发组 `adblock-gateway`，不会与正在进行的同步并发
+- 清理完成后 DNS 防护会失效，直到下一次同步（手动运行 `Sync Adblock` 或等待定时任务）重新创建策略与分片
+- 本地也可执行：`CLEANUP_CONFIRM=DELETE_ADBLOCK python cleanup_adblock.py`
 
 ## 上游数据源
 
@@ -183,7 +188,7 @@ sources:
 
 1. 读取环境变量配置与 `sources.yml`，校验来源配置
 2. 获取 Gateway 现有 `rules` 与 `lists`
-3. 清理孤儿分片：`Gateway_Adblock_List_*` 中未被任何策略（含自定义策略）引用的列表会被删除；删除失败会计入退出码
+3. 清理孤儿分片：名称以 `SYNC_LIST_PREFIX`（默认 `adblock_`）开头且未被任何策略（含自定义策略）引用的列表会被删除；删除失败会计入退出码
 4. 判断是否需要同步：
    - `SYNC_REBUILD=true` → 全量重建
    - `SYNC_CHECK_VERSIONS=false` → 每次同步
@@ -238,6 +243,7 @@ echo $?
 
 首次运行或 `SYNC_REBUILD=true` 时会创建全部分片与策略，耗时取决于上游下载速度；后续按版本增量更新。
 
+
 ## 退出码与故障排查
 
 | 退出码 | 含义                               |
@@ -260,13 +266,12 @@ echo $?
 | 上游版本未变化但没有同步                                    | 确认上游是否升了版本头；需要强制刷新时临时设 `SYNC_REBUILD=true` 或 `SYNC_CHECK_VERSIONS=false`                                                                                                                             |
 | 孤儿分片清理失败导致退出 1                                  | 日志会给出失败原因；若列表被其它自定义策略引用会自动保留，不会误删                                                                                                                                                                    |
 
-
 ## 资源命名与清理边界
 
 - 本脚本只管理：
   - 策略：`name == "Gateway Adblock"`
-  - 列表：名称以 `Gateway_Adblock_List_` 开头，编号固定 4 位补零，从 `0001` 开始（`Gateway_Adblock_List_0001`、`Gateway_Adblock_List_0002` …）
-- 不会删除或修改其它自定义策略/列表；如果其它策略引用了 `Gateway_Adblock_List_*`，孤儿清理会保留被引用的列表
+  - 列表：名称以前缀（`SYNC_LIST_PREFIX`，默认 `adblock_`）开头，编号固定 4 位补零，从 `0001` 开始（默认 `adblock_0001`、`adblock_0002` …）
+- 不会删除或修改其它自定义策略/列表；如果其它策略引用了本前缀列表，孤儿清理会保留被引用的列表
 - 若从旧项目迁移（旧策略名或旧列表前缀不同），需由外部脚本/Action 清理旧资源；本脚本不处理非本命名空间的历史资源
 - `SYNC_REBUILD=true` 会删除本脚本自己的策略与全部分片后重建，属于高影响操作，建议仅在手动排障时使用
 
