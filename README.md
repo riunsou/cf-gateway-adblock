@@ -2,7 +2,7 @@
 
 使用单个同步脚本和单个 GitHub Actions workflow，将多个上游域名黑名单合并去重后，同步为 Cloudflare Gateway 的域名列表与一条拦截策略。
 
-- 合并来源：`Hagezi Pro Plus` + `anti-AD`
+- 合并来源：`Hagezi Pro` + `anti-AD`
 - Gateway 策略：`Gateway Adblock`（优先级 `10000`）
 - Gateway 列表：`Gateway_Adblock_List_0001`、`Gateway_Adblock_List_0002` …（4 位补零）
 - 去重后单池管理：所有来源共用一个分片列表池，避免重复域名占用多份配额
@@ -27,8 +27,8 @@
 3. 注意 Cloudflare Gateway 列表配额（以 Cloudflare 当前账号实际配额为准）：
    - 单个列表条目数：标准版通常 `1,000`，企业版通常 `5,000`
    - 账号列表数量：文档默认为 `100`
-   - 当前上游合并去重后约 `320,827` 个域名：
-     - `SYNC_CHUNK_SIZE=1000` → 约 `321` 个分片列表
+   - 当前上游合并去重后约 `291,391` 个域名：
+     - `SYNC_CHUNK_SIZE=1000` → 约 `292` 个分片列表
      - `SYNC_CHUNK_SIZE=5000` → 约 `65` 个分片列表
    - 若账号列表数配额为 100，需将 `SYNC_CHUNK_SIZE` 调整为 `5000`（并确认账号支持单列表 5000 条），或向 Cloudflare 申请提升列表配额。
 
@@ -96,13 +96,14 @@ curl -sS "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT_ID/gateway/l
 
 ### Variables（可选，未配置或留空时使用脚本默认值）
 
-| 名称                    | 默认值     | 说明                                  |
-| --------------------- | ------- | ----------------------------------- |
-| `SYNC_TIMEOUT`        | `30`    | 单个 HTTP 请求超时（秒），必须大于 0              |
-| `SYNC_CONCURRENCY`    | `5`     | 并发 API 请求数，必须大于 0                   |
-| `SYNC_CHUNK_SIZE`     | `1000`  | 每个分片列表的域名数量，范围 `1`–`5000`           |
-| `SYNC_CHECK_VERSIONS` | `true`  | `true` 按上游版本头决定是否同步；`false` 每次运行都同步 |
-| `SYNC_REBUILD`        | `false` | `true` 时删除现有策略与分片并全量重建（谨慎使用）        |
+| 名称                    | 默认值     | 说明                                         |
+| --------------------- | ------- | ------------------------------------------ |
+| `SYNC_TIMEOUT`        | `30`    | 单个 HTTP 请求超时（秒），必须大于 0                     |
+| `SYNC_CONCURRENCY`    | `5`     | 并发 API 请求数，必须大于 0                          |
+| `SYNC_CHUNK_SIZE`     | `1000`  | 每个分片列表的域名数量，范围 `1`–`5000`                  |
+| `SYNC_MAX_LISTS`      | `0`     | 最多允许生成的分片列表数量，`0` 表示不限制；超出时按字典序截断多余域名并输出警告 |
+| `SYNC_CHECK_VERSIONS` | `true`  | `true` 按上游版本头决定是否同步；`false` 每次运行都同步        |
+| `SYNC_REBUILD`        | `false` | `true` 时删除现有策略与分片并全量重建（谨慎使用）               |
 
 支持布尔写法：`true/false`、`1/0`、`yes/no`、`on/off`。
 
@@ -144,10 +145,10 @@ curl -sS "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT_ID/gateway/l
 
 上游配置位于仓库根目录的 `sources.yml`（与 `sync_adblock.py` 同目录），当前默认包含 Hagezi 与 anti-AD：
 
-| 名称（策略描述中的标识）      | 地址（按顺序尝试，首个可用即停止）                                                                                                                                                                                                                                                                                                                                                                               | 更新频率                              |
-| ----------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------- |
-| `Hagezi Pro Plus` | 1. `https://hagezi-mirror.dnsbunker.org/wildcard/pro.plus-onlydomains.txt`<br />2. `https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/pro.plus-onlydomains.txt`<br />3. `https://gitlab.com/hagezi/mirror/-/raw/main/dns-blocklists/wildcard/pro.plus-onlydomains.txt`<br />4. `https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/pro.plus-onlydomains.txt` | 每天多次（约 03:00 / 11:00 / 19:00 UTC） |
-| `anti-AD`         | 1. `https://anti-ad.net/domains.txt`<br />2. `https://raw.githubusercontent.com/privacy-protection-tools/anti-AD/master/anti-ad-domains.txt`<br />3. `https://cdn.jsdelivr.net/gh/privacy-protection-tools/anti-AD@master/anti-ad-domains.txt`<br />4. `https://fastly.jsdelivr.net/gh/privacy-protection-tools/anti-AD@master/anti-ad-domains.txt`                                             | 约每 3 天一次                          |
+| 名称（策略描述中的标识） | 地址（按顺序尝试，首个可用即停止）                                                                                                                                                                                                                                                                                                                                                           | 更新频率                              |
+| ------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------- |
+| `Hagezi Pro` | 1. `https://hagezi-mirror.dnsbunker.org/wildcard/pro-onlydomains.txt`<br />2. `https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/pro-onlydomains.txt`<br />3. `https://gitlab.com/hagezi/mirror/-/raw/main/dns-blocklists/wildcard/pro-onlydomains.txt`<br />4. `https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/pro-onlydomains.txt` | 每天多次（约 03:00 / 11:00 / 19:00 UTC） |
+| `anti-AD`    | 1. `https://anti-ad.net/domains.txt`<br />2. `https://raw.githubusercontent.com/privacy-protection-tools/anti-AD/master/anti-ad-domains.txt`<br />3. `https://cdn.jsdelivr.net/gh/privacy-protection-tools/anti-AD@master/anti-ad-domains.txt`<br />4. `https://fastly.jsdelivr.net/gh/privacy-protection-tools/anti-AD@master/anti-ad-domains.txt`                         | 约每 3 天一次                          |
 
 ### 源格式要求与修改方式
 
@@ -155,10 +156,10 @@ curl -sS "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT_ID/gateway/l
 
 ```yaml
 sources:
-  - name: Hagezi Pro Plus
+  - name: Hagezi Pro
     urls:
-      - https://hagezi-mirror.dnsbunker.org/wildcard/pro.plus-onlydomains.txt
-      - https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/pro.plus-onlydomains.txt
+      - https://hagezi-mirror.dnsbunker.org/wildcard/pro-onlydomains.txt
+      - https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/pro-onlydomains.txt
   - name: anti-AD
     urls:
       - https://anti-ad.net/domains.txt
@@ -187,10 +188,11 @@ sources:
    - `SYNC_REBUILD=true` → 全量重建
    - `SYNC_CHECK_VERSIONS=false` → 每次同步
    - 否则读取各上游版本头，与 `Gateway Adblock` 策略描述中的版本映射比对
-   - 版本未知、策略不存在、优先级不符或任一源版本变化 → 需要同步
+   - 版本未知、策略不存在、优先级不符、任一源版本变化，或 `SYNC_CHUNK_SIZE`/`SYNC_MAX_LISTS` 配置变化 → 需要同步
 5. 同步：
    - 并发下载全部上游，解析域名并按并集去重排序
    - 任一源不可用或内容为空 → 立即中止，不修改 Gateway
+   - 若 `SYNC_MAX_LISTS > 0` 且唯一域名数超过 `SYNC_MAX_LISTS × SYNC_CHUNK_SIZE`：按字典序保留前 `上限` 个域名，丢弃其余域名并输出 WARNING（含丢弃数量与示例域名）；默认 `0` 不限制，截断会损失被丢弃域名的拦截，建议优先用调整档位/分片/配额避免触发
    - 比较目标集合与 Gateway 现有分片内容，通过 PATCH 增删条目
    - 清理跨分片重复域名（保留首次归属）
    - 目标域名减少时排空并删除多余尾部，分片数收敛到 `ceil(域名数 / SYNC_CHUNK_SIZE)`
@@ -200,7 +202,7 @@ sources:
 策略描述格式示例：
 
 ```
-Block domains from Hagezi Pro Plus + anti-AD (321 lists, 320827 domains), Version: Hagezi Pro Plus=2026.1225.0307.08;anti-AD=20261223072444
+Block domains from Hagezi Pro + anti-AD (292 lists, 291391 domains), Layout: chunk=1000, max_lists=0, Version: Hagezi Pro=2026.1225.0307.08;anti-AD=20261223072444
 ```
 
 ### 多源不同步更新时的行为
@@ -245,18 +247,19 @@ echo $?
 
 常见问题：
 
-| 现象                                              | 排查方向                                                                                                |
-| ----------------------------------------------- | --------------------------------------------------------------------------------------------------- |
-| `缺少环境变量: CF_API_TOKEN/CF_ACCOUNT_ID`            | 配置 Secrets 后重新运行；变量名必须与 README 完全一致，且值不能为空或纯空白                                                      |
-| `CF_ACCOUNT_ID 应为 32 位十六进制 Account ID`          | 重新复制 Account ID，确认不是 Zone ID 或带有多余字符                                                                |
-| `CF_API_TOKEN 不能包含空白字符`                         | 重新复制 Token，确保没有换行或空格                                                                                |
-| `环境变量 SYNC_* 必须为整数/true 或 false`                | 检查 Repository Variables 的值，留空即可使用默认值                                                                |
-| `sources.yml 存在重复的源名称`、`顶层必须包含非空的 sources 列表` 等 | 检查 `sources.yml` 的 YAML 缩进与字段：`sources` 非空、每项含唯一的 `name` 与非空 `urls`，URL 以 `http://` 或 `https://` 开头 |
-| HTTP `401` / `403`                              | 检查 Token 是否有效、是否具备 `Zero Trust: Write` 权限、Account ID 是否正确                                           |
-| `列表不存在` / 分片创建失败                                | 检查账号列表数是否达到配额上限，或调大 `SYNC_CHUNK_SIZE`（需符合账号单列表上限）                                                   |
-| `策略表达式长度 ... 超过 ...`                            | 调大 `SYNC_CHUNK_SIZE` 减少分片数；上限 `140000` 字符                                                           |
-| 上游版本未变化但没有同步                                    | 确认上游是否升了版本头；需要强制刷新时临时设 `SYNC_REBUILD=true` 或 `SYNC_CHECK_VERSIONS=false`                            |
-| 孤儿分片清理失败导致退出 1                                  | 日志会给出失败原因；若列表被其它自定义策略引用会自动保留，不会误删                                                                   |
+| 现象                                              | 排查方向                                                                                                                                                                                                 |
+| ----------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `缺少环境变量: CF_API_TOKEN/CF_ACCOUNT_ID`            | 配置 Secrets 后重新运行；变量名必须与 README 完全一致，且值不能为空或纯空白                                                                                                                                                       |
+| `CF_ACCOUNT_ID 应为 32 位十六进制 Account ID`          | 重新复制 Account ID，确认不是 Zone ID 或带有多余字符                                                                                                                                                                 |
+| `CF_API_TOKEN 不能包含空白字符`                         | 重新复制 Token，确保没有换行或空格                                                                                                                                                                                 |
+| `环境变量 SYNC_* 必须为整数/true 或 false`                | 检查 Repository Variables 的值，留空即可使用默认值                                                                                                                                                                 |
+| `sources.yml 存在重复的源名称`、`顶层必须包含非空的 sources 列表` 等 | 检查 `sources.yml` 的 YAML 缩进与字段：`sources` 非空、每项含唯一的 `name` 与非空 `urls`，URL 以 `http://` 或 `https://` 开头                                                                                                  |
+| HTTP `401` / `403`                              | 检查 Token 是否有效、是否具备 `Zero Trust: Write` 权限、Account ID 是否正确                                                                                                                                            |
+| `列表不存在` / 分片创建失败                                | 检查账号列表数是否达到配额上限；若出现 `2017 Maximum number of lists reached`，清理旧列表/提升配额，或在确认账号单列表条目上限后调大 `SYNC_CHUNK_SIZE`（标准版单列表 1000 条时当前 Hagezi Pro + anti-AD 约 292 个分片；若配额更小可改用 Hagezi Normal + anti-AD 约 254 个分片） |
+| `策略表达式长度 ... 超过 ...`                            | 调大 `SYNC_CHUNK_SIZE` 减少分片数；上限 `140000` 字符                                                                                                                                                            |
+| 上游版本未变化但没有同步                                    | 确认上游是否升了版本头；需要强制刷新时临时设 `SYNC_REBUILD=true` 或 `SYNC_CHECK_VERSIONS=false`                                                                                                                             |
+| 孤儿分片清理失败导致退出 1                                  | 日志会给出失败原因；若列表被其它自定义策略引用会自动保留，不会误删                                                                                                                                                                    |
+
 
 ## 资源命名与清理边界
 
@@ -266,7 +269,6 @@ echo $?
 - 不会删除或修改其它自定义策略/列表；如果其它策略引用了 `Gateway_Adblock_List_*`，孤儿清理会保留被引用的列表
 - 若从旧项目迁移（旧策略名或旧列表前缀不同），需由外部脚本/Action 清理旧资源；本脚本不处理非本命名空间的历史资源
 - `SYNC_REBUILD=true` 会删除本脚本自己的策略与全部分片后重建，属于高影响操作，建议仅在手动排障时使用
-
 
 ## 限制与注意事项
 
