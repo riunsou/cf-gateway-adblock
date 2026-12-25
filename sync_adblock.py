@@ -443,14 +443,23 @@ class GatewayAPI:
         return body
 
     async def _paged(self, path: str, per_page: int = 100) -> list[dict]:
-        """自动翻页取回全部结果；兼容接口未返回 result_info 的情况。"""
+        """自动翻页取回全部结果；兼容不支持分页或重复返回相同页的接口。"""
         items: list[dict] = []
+        seen: set[object] = set()
         page = 1
         while True:
             body = await self._call("GET", path, params={"per_page": per_page, "page": page})
             batch = body.get("result") or []
-            items.extend(batch)
-            if not batch:
+            new_items: list[dict] = []
+            for item in batch:
+                key = item.get("id") or item.get("value")
+                if key is not None:
+                    if key in seen:
+                        continue
+                    seen.add(key)
+                new_items.append(item)
+            items.extend(new_items)
+            if not batch or not new_items:
                 return items
             info = body.get("result_info") or {}
             total = info.get("total_count")
@@ -662,6 +671,7 @@ async def cleanup_all(api: GatewayAPI, rules: Sequence[dict],
     failures = 0
     policy = next((rule for rule in rules if rule["name"] == POLICY_NAME), None)
     if policy:
+        log.info("删除策略: %s", POLICY_NAME)
         try:
             await api.delete_rule(policy["id"])
             log.info("已删除策略: %s", POLICY_NAME)
@@ -883,11 +893,13 @@ async def run_cleanup(config: Config) -> int:
     headers = {"Authorization": f"Bearer {config.token}"}
     async with aiohttp.ClientSession(headers=headers) as session:
         api = GatewayAPI(session, config)
+        log.info("获取现有 Gateway 规则与列表...")
         try:
             rules, lists = await api.rules(), await api.lists()
         except CloudflareAPIError as exc:
             log.error("获取现有规则/列表失败: %s", exc)
             return 1
+        log.info("现有资源: %s 条规则，%s 个列表", len(rules), len(lists))
         failures = await cleanup_all(api, rules, lists)
     if failures:
         log.error("清理完成但仍有 %s 项失败，请查看日志", failures)
