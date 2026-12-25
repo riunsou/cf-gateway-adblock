@@ -54,6 +54,7 @@ CLEANUP_CONFIRM_PHRASE = "DELETE_ADBLOCK"
 VERSION_HEADERS = ("# Version:", "#VER=")
 # 从策略描述中提取版本信息
 VERSION_RE = re.compile(r",\s*Version:\s*(.+)$")
+LAYOUT_RE = re.compile(r"Layout:\s*chunk=(\d+),\s*max_lists=(\d+)")
 DOMAIN_RE = re.compile(r"(?i)^([a-z0-9]+(-+[a-z0-9]+)*\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 
 
@@ -91,6 +92,7 @@ class Config:
     timeout: int = 30
     concurrency: int = 5
     chunk_size: int = CHUNK_SIZE
+    max_lists: int = 0
     rebuild: bool = False
     check_versions: bool = True
     mode: str = "sync"
@@ -114,12 +116,15 @@ class Config:
         timeout = _env_int("SYNC_TIMEOUT", 30)
         concurrency = _env_int("SYNC_CONCURRENCY", 5)
         chunk_size = _env_int("SYNC_CHUNK_SIZE", CHUNK_SIZE)
+        max_lists = _env_int("SYNC_MAX_LISTS", 0)
         if timeout <= 0:
             raise SystemExit("环境变量 SYNC_TIMEOUT 必须大于 0")
         if concurrency <= 0:
             raise SystemExit("环境变量 SYNC_CONCURRENCY 必须大于 0")
         if not 1 <= chunk_size <= MAX_CHUNK_SIZE:
             raise SystemExit(f"环境变量 SYNC_CHUNK_SIZE 必须在 1-{MAX_CHUNK_SIZE} 之间")
+        if max_lists < 0:
+            raise SystemExit("环境变量 SYNC_MAX_LISTS 不能小于 0（0 表示不限制）")
 
         mode = os.environ.get("SYNC_MODE", "sync").strip().lower() or "sync"
         if mode not in ("sync", "cleanup"):
@@ -131,6 +136,7 @@ class Config:
             timeout=timeout,
             concurrency=concurrency,
             chunk_size=chunk_size,
+            max_lists=max_lists,
             rebuild=_env_bool("SYNC_REBUILD", False),
             check_versions=_env_bool("SYNC_CHECK_VERSIONS", True),
             mode=mode,
@@ -188,7 +194,8 @@ def load_sources(path: Path = SOURCES_FILE) -> tuple[Source, ...]:
 
 def download_source(bl: Source, timeout: int) -> Optional[str]:
     """依次尝试主地址与备用地址，返回列表全文。"""
-    for url in bl.urls:
+    for index, url in enumerate(bl.urls, 1):
+        log.info("下载 %s (%s/%s): %s", bl.name, index, len(bl.urls), url)
         try:
             response = requests.get(url, timeout=timeout)
             if response.status_code == 200:
@@ -260,9 +267,11 @@ def validate_sources(sources: Sequence[Source]) -> None:
 def load_targets(config: Config, sources: Sequence[Source]) -> tuple[list[str], dict[str, str]]:
     """并发下载全部上游并合并去重，返回排序后的域名与各源版本号。"""
     validate_sources(sources)
+    log.info("开始并发下载 %s 个上游源...", len(sources))
     with ThreadPoolExecutor(max_workers=max(1, len(sources))) as pool:
         futures = [pool.submit(download_source, source, config.timeout) for source in sources]
         contents = [future.result() for future in futures]
+    log.info("上游下载完成，开始解析与合并...")
 
     merged: set[str] = set()
     versions: dict[str, str] = {}
@@ -276,7 +285,20 @@ def load_targets(config: Config, sources: Sequence[Source]) -> tuple[list[str], 
             raise CloudflareAPIError(f"{bl.name}: 源内容为空，中止同步以防误删")
         merged.update(domains)
     log.info("合并去重后共 %s 个域名", f"{len(merged):,}")
-    return sorted(merged), versions
+    sorted_domains = sorted(merged)
+    if config.max_lists > 0:
+        limit = config.max_lists * config.chunk_size
+        if len(sorted_domains) > limit:
+            dropped = sorted_domains[limit:]
+            log.warning(
+                "域名总数 %s 超过上限 %s（SYNC_MAX_LISTS=%s × SYNC_CHUNK_SIZE=%s），"
+                "按字典序保留前 %s 个，丢弃 %s 个域名（示例: %s）",
+                f"{len(sorted_domains):,}", f"{limit:,}", config.max_lists,
+                config.chunk_size, f"{limit:,}", f"{len(dropped):,}",
+                ", ".join(dropped[:5]),
+            )
+            sorted_domains = sorted_domains[:limit]
+    return sorted_domains, versions
 
 
 # ── 策略描述与版本记录 ───────────────────────────────────────────────────────
@@ -301,12 +323,20 @@ def decode_versions(description: Optional[str]) -> dict[str, str]:
 
 
 def describe_policy(sources: Sequence[Source], list_count: int, domain_count: int,
-                    versions: dict[str, str]) -> str:
+                    versions: dict[str, str], chunk_size: int, max_lists: int) -> str:
     names = " + ".join(source.name for source in sources)
     return (
         f"Block domains from {names} ({list_count} lists, {domain_count} domains), "
+        f"Layout: chunk={chunk_size}, max_lists={max_lists}, "
         f"Version: {encode_versions(versions)}"
     )
+
+
+def decode_layout(description: Optional[str]) -> Optional[tuple[int, int]]:
+    match = LAYOUT_RE.search(description or "")
+    if not match:
+        return None
+    return int(match.group(1)), int(match.group(2))
 
 
 def update_reason(rules: Sequence[dict], config: Config,
@@ -317,9 +347,11 @@ def update_reason(rules: Sequence[dict], config: Config,
     if not config.check_versions:
         return "已禁用版本检查", {}
 
+    log.info("检查上游版本...")
     versions: dict[str, str] = {}
     for bl in sources:
         versions[bl.name] = fetch_remote_version(bl, config.timeout) or "unknown"
+    log.info("上游版本: %s", encode_versions(versions))
     unknown = [name for name, version in versions.items() if version == "unknown"]
     if unknown:
         return f"上游版本未知: {', '.join(unknown)}", versions
@@ -336,6 +368,11 @@ def update_reason(rules: Sequence[dict], config: Config,
             if known.get(name) != version
         ]
         return f"版本变化 ({'; '.join(changed)})", versions
+
+    expected_layout = (config.chunk_size, config.max_lists)
+    actual_layout = decode_layout(policy.get("description"))
+    if actual_layout != expected_layout:
+        return f"分片配置变化 {actual_layout} -> {expected_layout}", versions
 
     if policy.get("precedence") != POLICY_PRIORITY:
         return f"优先级变化 {policy.get('precedence')} -> {POLICY_PRIORITY}", versions
@@ -494,31 +531,76 @@ def _chunk_number(lst: dict) -> int:
 
 async def delete_lists(api: GatewayAPI, lists: Sequence[dict]) -> int:
     """尽力删除列表；残留空列表无害，部分失败只记录警告。"""
-    results = await asyncio.gather(*(api.delete_list(lst["id"]) for lst in lists),
-                                   return_exceptions=True)
-    for result in results:
-        if isinstance(result, BaseException):
-            log.warning("删除列表失败: %s", result)
-    return sum(1 for result in results if not isinstance(result, BaseException))
+    if not lists:
+        return 0
+    total = len(lists)
+    log.info("开始删除 %s 个列表...", total)
+    progress_step = max(1, total // 10)
+    done = deleted = 0
+
+    async def remove(lst: dict) -> bool:
+        nonlocal done, deleted
+        ok = False
+        try:
+            await api.delete_list(lst["id"])
+            ok = True
+        except Exception as exc:
+            log.warning("删除列表失败 (%s): %s", lst.get("name", lst["id"]), exc)
+        done += 1
+        if ok:
+            deleted += 1
+        if total >= 10 and (done % progress_step == 0 or done == total):
+            log.info("删除列表进度: %s/%s（成功 %s）", done, total, deleted)
+        return ok
+
+    results = await asyncio.gather(*(remove(lst) for lst in lists))
+    return sum(1 for ok in results if ok)
 
 
 async def create_lists(api: GatewayAPI, parts: Sequence[Sequence[str]],
                        first_number: int, total_hint: int) -> list[str]:
     """按分片批量创建列表；任一片失败即中止，避免策略引用不完整数据。"""
+    if not parts:
+        return []
+    total = len(parts)
+    log.info("开始创建 %s 个分片列表...", total)
+    progress_step = max(1, total // 10)
+    completed = 0
+
     async def create(offset: int, part: Sequence[str]) -> str:
+        nonlocal completed
         number = first_number + offset
-        return await api.create_list(
-            f"{LIST_PREFIX}{number:04d}",
-            f"{POLICY_NAME} chunk {number:04d}/{total_hint:04d}",
-            part,
-        )
+        try:
+            return await api.create_list(
+                f"{LIST_PREFIX}{number:04d}",
+                f"{POLICY_NAME} chunk {number:04d}/{total_hint:04d}",
+                part,
+            )
+        finally:
+            completed += 1
+            if total >= 10 and (completed % progress_step == 0 or completed == total):
+                log.info("创建分片进度: %s/%s", completed, total)
 
     results = await asyncio.gather(
         *(create(offset, part) for offset, part in enumerate(parts)), return_exceptions=True
     )
     failures = [result for result in results if isinstance(result, BaseException)]
     if failures:
-        raise CloudflareAPIError(f"{len(failures)}/{len(parts)} 个分片创建失败: {failures[0]}")
+        # 创建失败时回滚本次已创建的分片，避免留下孤儿列表占用账号配额
+        created = [result for result in results if isinstance(result, str)]
+        if created:
+            log.warning("分片创建失败，回滚已创建的 %s 个列表", len(created))
+            await asyncio.gather(
+                *(api.delete_list(list_id) for list_id in created), return_exceptions=True
+            )
+        detail = str(failures[0])
+        hint = ""
+        if "2017" in detail or "Maximum number of lists reached" in detail:
+            hint = (
+                "；账号 Gateway 列表数量已达上限：请清理旧列表、提升账号配额，"
+                "或在确认单列表条目上限允许后调大 SYNC_CHUNK_SIZE"
+            )
+        raise CloudflareAPIError(f"{len(failures)}/{len(parts)} 个分片创建失败: {detail}{hint}")
     return list(results)
 
 
@@ -528,8 +610,22 @@ async def apply_patches(api: GatewayAPI, patches: dict[str, dict[str, list[str]]
             if patch["remove"] or patch["append"]]
     if not jobs:
         return 0, 0, 0
+    total = len(jobs)
+    log.info("开始更新 %s 个分片...", total)
+    progress_step = max(1, total // 10)
+    completed = 0
+
+    async def patch_one(list_id: str, patch: dict) -> None:
+        nonlocal completed
+        try:
+            await api.patch_list(list_id, patch["remove"], patch["append"])
+        finally:
+            completed += 1
+            if total >= 10 and (completed % progress_step == 0 or completed == total):
+                log.info("分片更新进度: %s/%s", completed, total)
+
     results = await asyncio.gather(
-        *(api.patch_list(list_id, patch["remove"], patch["append"]) for list_id, patch in jobs),
+        *(patch_one(list_id, patch) for list_id, patch in jobs),
         return_exceptions=True,
     )
     failures = [result for result in results if isinstance(result, BaseException)]
@@ -543,6 +639,7 @@ async def apply_patches(api: GatewayAPI, patches: dict[str, dict[str, list[str]]
 async def cleanup_stale(api: GatewayAPI, lists: Sequence[dict],
                         rules: Sequence[dict]) -> tuple[bool, int]:
     """清理未被任何策略引用的孤儿分片，返回 (是否有删除成功, 失败数量)。"""
+    log.info("检查孤儿分片...")
     # 任何策略（含用户自定义策略）引用的列表都保留；Cloudflare 列表 ID 带连字符
     referenced: set[str] = set()
     for rule in rules:
@@ -552,15 +649,11 @@ async def cleanup_stale(api: GatewayAPI, lists: Sequence[dict],
         if lst["name"].startswith(LIST_PREFIX) and lst["id"] not in referenced
     ]
     if not orphans:
+        log.info("未发现孤儿分片")
         return False, 0
     log.info("删除孤儿分片 %s 个", len(orphans))
-    results = await asyncio.gather(
-        *(api.delete_list(lst["id"]) for lst in orphans), return_exceptions=True
-    )
-    failures = [result for result in results if isinstance(result, BaseException)]
-    for failure in failures:
-        log.warning("删除孤儿分片失败: %s", failure)
-    return len(failures) < len(orphans), len(failures)
+    deleted = await delete_lists(api, orphans)
+    return deleted > 0, len(orphans) - deleted
 
 
 async def cleanup_all(api: GatewayAPI, rules: Sequence[dict],
@@ -589,7 +682,7 @@ async def cleanup_all(api: GatewayAPI, rules: Sequence[dict],
 
 async def upsert_policy(api: GatewayAPI, list_ids: Sequence[str], domain_count: int,
                         rules: Sequence[dict], versions: dict[str, str],
-                        sources: Sequence[Source]) -> None:
+                        sources: Sequence[Source], config: Config) -> None:
     """创建或更新唯一的拦截策略，使其引用全部分片列表。"""
     if not list_ids:
         raise CloudflareAPIError("没有可引用的列表，放弃更新策略")
@@ -601,7 +694,9 @@ async def upsert_policy(api: GatewayAPI, list_ids: Sequence[str], domain_count: 
         )
     payload = {
         "action": "block",
-        "description": describe_policy(sources, len(list_ids), domain_count, versions),
+        "description": describe_policy(
+            sources, len(list_ids), domain_count, versions, config.chunk_size, config.max_lists
+        ),
         "enabled": True,
         "filters": ["dns"],
         "name": POLICY_NAME,
@@ -610,15 +705,19 @@ async def upsert_policy(api: GatewayAPI, list_ids: Sequence[str], domain_count: 
     }
     existing = next((rule for rule in rules if rule["name"] == POLICY_NAME), None)
     if existing:
+        log.info("更新策略 %s: %s 个分片，%s 个域名", POLICY_NAME, len(list_ids), f"{domain_count:,}")
         await api.update_rule(existing["id"], payload)
     else:
+        log.info("创建策略 %s: %s 个分片，%s 个域名", POLICY_NAME, len(list_ids), f"{domain_count:,}")
         await api.create_rule(payload)
+    log.info("策略 %s 已生效", POLICY_NAME)
 
 
 async def sync(api: GatewayAPI, config: Config, cached_lists: Sequence[dict],
                cached_rules: Sequence[dict], sources: Sequence[Source]) -> tuple[int, int]:
     """拉取全部上游，按需全量重建或增量同步。"""
     target, versions = load_targets(config, sources)
+    log.info("目标域名 %s 个，分片大小 %s", f"{len(target):,}", config.chunk_size)
     existing = sorted(
         (lst for lst in cached_lists if lst["name"].startswith(LIST_PREFIX)),
         key=_chunk_number,
@@ -633,21 +732,23 @@ async def sync(api: GatewayAPI, config: Config, cached_lists: Sequence[dict],
         if oversized and not config.rebuild:
             log.info("存在超过 SYNC_CHUNK_SIZE=%s 的分片，执行全量重建", config.chunk_size)
         return await rebuild_all(api, target, versions, existing, cached_rules,
-                                 config.chunk_size, sources)
+                                 config, sources)
     return await diff_sync(api, target, versions, existing, cached_rules,
-                           config.chunk_size, sources)
+                           config, sources)
 
 
 async def rebuild_all(api: GatewayAPI, target: Sequence[str], versions: dict[str, str],
                       existing: Sequence[dict], rules: Sequence[dict],
-                      chunk_size: int, sources: Sequence[Source]) -> tuple[int, int]:
+                      config: Config, sources: Sequence[Source]) -> tuple[int, int]:
     """全量重建：先删策略（否则列表不可删），再删旧列表并重新分片创建。"""
+    chunk_size = config.chunk_size
     if not target:
         raise CloudflareAPIError("目标域名为空，拒绝全量重建")
     log.info("全量重建: 删除旧策略与 %s 个旧列表", len(existing))
     known = list(rules)
     policy = next((rule for rule in known if rule["name"] == POLICY_NAME), None)
     if policy:
+        log.info("删除旧策略: %s", POLICY_NAME)
         try:
             await api.delete_rule(policy["id"])
             known = [rule for rule in known if rule["id"] != policy["id"]]
@@ -657,14 +758,15 @@ async def rebuild_all(api: GatewayAPI, target: Sequence[str], versions: dict[str
     await delete_lists(api, existing)
     parts = chunks(target, chunk_size)
     new_ids = await create_lists(api, parts, first_number=1, total_hint=len(parts))
-    await upsert_policy(api, new_ids, len(target), known, versions, sources)
+    await upsert_policy(api, new_ids, len(target), known, versions, sources, config)
     return len(target), len(new_ids)
 
 
 async def diff_sync(api: GatewayAPI, target: Sequence[str], versions: dict[str, str],
                     existing: Sequence[dict], rules: Sequence[dict],
-                    chunk_size: int, sources: Sequence[Source]) -> tuple[int, int]:
+                    config: Config, sources: Sequence[Source]) -> tuple[int, int]:
     """增量同步：读取远端分片 → 计算差集 → 增删改 → 必要时补齐新分片。"""
+    chunk_size = config.chunk_size
     wanted = set(target)
 
     # 1. 读取远端现状：域名出现的分片、域名首次归属、各分片容量
@@ -672,7 +774,22 @@ async def diff_sync(api: GatewayAPI, target: Sequence[str], versions: dict[str, 
     occurrences: dict[str, list[str]] = {}
     capacity: dict[str, int] = {}
     if existing:
-        contents = await asyncio.gather(*(api.list_items(lst["id"]) for lst in existing))
+        total = len(existing)
+        log.info("读取现有 %s 个分片内容...", total)
+        progress_step = max(1, total // 10)
+        completed = 0
+
+        async def read_items(lst: dict) -> list[str]:
+            nonlocal completed
+            try:
+                return await api.list_items(lst["id"])
+            finally:
+                completed += 1
+                if total >= 10 and (completed % progress_step == 0 or completed == total):
+                    log.info("读取分片进度: %s/%s", completed, total)
+
+        contents = await asyncio.gather(*(read_items(lst) for lst in existing))
+        log.info("已读取现有分片内容: %s 个域名", f"{sum(len(domains) for domains in contents):,}")
         for lst, domains in zip(existing, contents):
             capacity[lst["id"]] = len(domains)
             for domain in domains:
@@ -747,7 +864,7 @@ async def diff_sync(api: GatewayAPI, target: Sequence[str], versions: dict[str, 
     emptied = [lst for lst in existing if capacity.get(lst["id"], 0) == 0]
     final_ids = survivors + new_ids
 
-    await upsert_policy(api, final_ids, len(target), rules, versions, sources)
+    await upsert_policy(api, final_ids, len(target), rules, versions, sources, config)
     deleted = await delete_lists(api, emptied)
     log.info("同步完成: %s 个分片 (+%s 新建, -%s 删除)", len(final_ids), len(new_ids), deleted)
     return len(target), len(final_ids)
@@ -762,6 +879,7 @@ async def run_cleanup(config: Config) -> int:
         log.error("清理模式需要设置 SYNC_CLEANUP_CONFIRM=%s", CLEANUP_CONFIRM_PHRASE)
         return 1
 
+    log.info("开始清理模式: 策略 %s 与 %s* 列表", POLICY_NAME, LIST_PREFIX)
     headers = {"Authorization": f"Bearer {config.token}"}
     async with aiohttp.ClientSession(headers=headers) as session:
         api = GatewayAPI(session, config)
@@ -791,15 +909,18 @@ async def main() -> int:
     started = time.time()
     log.info("Gateway 同步开始: rebuild=%s check_versions=%s concurrency=%s chunk_size=%s",
              config.rebuild, config.check_versions, config.concurrency, config.chunk_size)
+    log.info("已加载上游源: %s", " + ".join(source.name for source in sources))
 
     headers = {"Authorization": f"Bearer {config.token}"}
     async with aiohttp.ClientSession(headers=headers) as session:
         api = GatewayAPI(session, config)
+        log.info("获取现有 Gateway 规则与列表...")
         try:
             rules, lists = await api.rules(), await api.lists()
         except CloudflareAPIError as exc:
             log.error("获取现有规则/列表失败: %s", exc)
             return 1
+        log.info("现有资源: %s 条规则，%s 个列表", len(rules), len(lists))
 
         # 每次运行都先清理未被任何策略引用的孤儿分片
         cleanup_changed, cleanup_failures = await cleanup_stale(api, lists, rules)
