@@ -98,10 +98,18 @@ class Config:
 
     @classmethod
     def from_env(cls) -> "Config":
-        token = os.environ.get("CF_API_TOKEN")
-        account_id = os.environ.get("CF_ACCOUNT_ID")
-        if not token or not account_id:
-            raise SystemExit("缺少环境变量 CF_API_TOKEN 或 CF_ACCOUNT_ID")
+        token = os.environ.get("CF_API_TOKEN", "").strip()
+        account_id = os.environ.get("CF_ACCOUNT_ID", "").strip()
+        missing = [
+            name for name, value in (("CF_API_TOKEN", token), ("CF_ACCOUNT_ID", account_id))
+            if not value
+        ]
+        if missing:
+            raise SystemExit(f"缺少环境变量: {', '.join(missing)}")
+        if any(char.isspace() for char in token):
+            raise SystemExit("环境变量 CF_API_TOKEN 不能包含空白字符")
+        if not re.fullmatch(r"[0-9a-fA-F]{32}", account_id):
+            raise SystemExit("环境变量 CF_ACCOUNT_ID 应为 32 位十六进制 Account ID")
 
         timeout = _env_int("SYNC_TIMEOUT", 30)
         concurrency = _env_int("SYNC_CONCURRENCY", 5)
