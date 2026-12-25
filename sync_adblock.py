@@ -47,6 +47,8 @@ POLICY_PRIORITY = 10000
 # 由 POLICY_NAME 按 _slug 规则生成，修改 POLICY_NAME 时需同步调整
 # 分片编号使用 4 位补零，从 0001 开始：Gateway_Adblock_List_0001、0002...
 LIST_PREFIX = "Gateway_Adblock_List_"
+# 手动清理模式必须输入该确认短语，防止误触发删除
+CLEANUP_CONFIRM_PHRASE = "DELETE_ADBLOCK"
 
 # Hagezi 与 anti-AD 的版本头格式
 VERSION_HEADERS = ("# Version:", "#VER=")
@@ -91,6 +93,8 @@ class Config:
     chunk_size: int = CHUNK_SIZE
     rebuild: bool = False
     check_versions: bool = True
+    mode: str = "sync"
+    cleanup_confirm: str = ""
 
     @classmethod
     def from_env(cls) -> "Config":
@@ -109,6 +113,10 @@ class Config:
         if not 1 <= chunk_size <= MAX_CHUNK_SIZE:
             raise SystemExit(f"环境变量 SYNC_CHUNK_SIZE 必须在 1-{MAX_CHUNK_SIZE} 之间")
 
+        mode = os.environ.get("SYNC_MODE", "sync").strip().lower() or "sync"
+        if mode not in ("sync", "cleanup"):
+            raise SystemExit(f"环境变量 SYNC_MODE 仅支持 sync 或 cleanup，当前值: {mode}")
+
         return cls(
             token=token,
             account_id=account_id,
@@ -117,6 +125,8 @@ class Config:
             chunk_size=chunk_size,
             rebuild=_env_bool("SYNC_REBUILD", False),
             check_versions=_env_bool("SYNC_CHECK_VERSIONS", True),
+            mode=mode,
+            cleanup_confirm=os.environ.get("SYNC_CLEANUP_CONFIRM", "").strip(),
         )
 
 
@@ -545,6 +555,30 @@ async def cleanup_stale(api: GatewayAPI, lists: Sequence[dict],
     return len(failures) < len(orphans), len(failures)
 
 
+async def cleanup_all(api: GatewayAPI, rules: Sequence[dict],
+                      lists: Sequence[dict]) -> int:
+    """删除本脚本管理的策略与全部分片列表，返回失败项数量。"""
+    failures = 0
+    policy = next((rule for rule in rules if rule["name"] == POLICY_NAME), None)
+    if policy:
+        try:
+            await api.delete_rule(policy["id"])
+            log.info("已删除策略: %s", POLICY_NAME)
+        except CloudflareAPIError as exc:
+            log.error("删除策略失败: %s", exc)
+            failures += 1
+    else:
+        log.info("策略 %s 不存在，跳过", POLICY_NAME)
+
+    owned = [lst for lst in lists if lst["name"].startswith(LIST_PREFIX)]
+    if not owned:
+        log.info("未发现 %s* 列表", LIST_PREFIX)
+        return failures
+    deleted = await delete_lists(api, owned)
+    log.info("已删除列表 %s/%s", deleted, len(owned))
+    return failures + (len(owned) - deleted)
+
+
 async def upsert_policy(api: GatewayAPI, list_ids: Sequence[str], domain_count: int,
                         rules: Sequence[dict], versions: dict[str, str],
                         sources: Sequence[Source]) -> None:
@@ -714,8 +748,32 @@ async def diff_sync(api: GatewayAPI, target: Sequence[str], versions: dict[str, 
 # ── 入口 ─────────────────────────────────────────────────────────────────────
 
 
+async def run_cleanup(config: Config) -> int:
+    """手动清理模式：确认短语匹配后删除本脚本的策略与全部列表。"""
+    if config.cleanup_confirm != CLEANUP_CONFIRM_PHRASE:
+        log.error("清理模式需要设置 SYNC_CLEANUP_CONFIRM=%s", CLEANUP_CONFIRM_PHRASE)
+        return 1
+
+    headers = {"Authorization": f"Bearer {config.token}"}
+    async with aiohttp.ClientSession(headers=headers) as session:
+        api = GatewayAPI(session, config)
+        try:
+            rules, lists = await api.rules(), await api.lists()
+        except CloudflareAPIError as exc:
+            log.error("获取现有规则/列表失败: %s", exc)
+            return 1
+        failures = await cleanup_all(api, rules, lists)
+    if failures:
+        log.error("清理完成但仍有 %s 项失败，请查看日志", failures)
+        return 1
+    log.info("清理完成：已删除策略 %s 与全部 %s* 列表，下次同步将重新创建", POLICY_NAME, LIST_PREFIX)
+    return 0
+
+
 async def main() -> int:
     config = Config.from_env()
+    if config.mode == "cleanup":
+        return await run_cleanup(config)
     try:
         sources = load_sources()
         validate_sources(sources)
