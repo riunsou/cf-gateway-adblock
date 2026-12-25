@@ -122,6 +122,24 @@ curl -sS "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT_ID/gateway/l
 > GitHub 定时任务使用 UTC 时间，且高负载时可能延迟；workflow 必须位于默认分支。  
 > 需要手动全量重建时，临时将仓库变量 `SYNC_REBUILD` 设为 `true`，执行一次 `workflow_dispatch` 后再改回 `false`。
 
+### 手动清理模式（可选）
+
+同一 workflow 支持手动清空本脚本管理的策略与列表，仅在 `workflow_dispatch` 显式选择并确认时执行，定时任务永远只会运行同步模式：
+
+1. 进入仓库 **Actions → Sync Adblock → Run workflow**。
+2. `mode` 选择 `cleanup`。
+3. `confirm` 输入确认短语 `DELETE_ADBLOCK`（区分大小写）。
+4. 点击 **Run workflow**。
+
+执行内容与安全约束：
+
+- 先删除策略 `Gateway Adblock`，再删除全部 `Gateway_Adblock_List_*` 列表；不会触碰其它自定义策略或列表
+- 若删除策略失败，列表通常也会因仍被引用而删除失败，脚本最终返回退出码 `1` 并输出失败原因
+- `confirm` 未填写或输入错误时，脚本在调用任何 Cloudflare API 前即报错退出，不做任何修改
+- 定时任务只会执行 `Run sync script` 步骤，不会读取或等待 `workflow_dispatch` 的输入；`Run cleanup script` 步骤仅在手动触发且 `mode=cleanup` 时才会运行
+- 清理完成后 DNS 防护会失效，直到下一次同步（手动以 `mode=sync` 运行，或等待下一次定时任务）重新创建策略与分片
+- 本地也可执行：`SYNC_MODE=cleanup SYNC_CLEANUP_CONFIRM=DELETE_ADBLOCK python sync_adblock.py`
+
 ## 上游数据源
 
 上游配置位于仓库根目录的 `sources.yml`（与 `sync_adblock.py` 同目录），当前默认包含 Hagezi 与 anti-AD：
@@ -246,6 +264,7 @@ echo $?
 - 不会删除或修改其它自定义策略/列表；如果其它策略引用了 `Gateway_Adblock_List_*`，孤儿清理会保留被引用的列表
 - 若从旧项目迁移（旧策略名或旧列表前缀不同），需由外部脚本/Action 清理旧资源；本脚本不处理非本命名空间的历史资源
 - `SYNC_REBUILD=true` 会删除本脚本自己的策略与全部分片后重建，属于高影响操作，建议仅在手动排障时使用
+
 
 ## 限制与注意事项
 
