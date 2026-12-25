@@ -1,4 +1,4 @@
-name: Cleanup Adblock
+name: Cleanup
 
 on:
   workflow_dispatch:
