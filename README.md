@@ -9,15 +9,15 @@
 
 ## 文件说明
 
-| 文件 | 作用 |
-|---|---|
-| `sync.py` | 同步脚本：下载合并去重、版本判定、差异更新、孤儿分片清理 |
-| `cleanup.py` | 清理脚本：确认后删除本脚本管理的策略与列表 |
-| `sources.yml` | 上游来源配置（名称、主/备地址） |
-| `.github/workflows/sync.yml` | **Sync Adblock**：定时与手动同步 |
+| 文件                              | 作用                               |
+| ------------------------------- | -------------------------------- |
+| `sync.py`                       | 同步脚本：下载合并去重、版本判定、差异更新、孤儿分片清理     |
+| `cleanup.py`                    | 清理脚本：确认后删除本脚本管理的策略与列表            |
+| `sources.yml`                   | 上游来源配置（名称、主/备地址）                 |
+| `.github/workflows/sync.yml`    | **Sync Adblock**：定时与手动同步         |
 | `.github/workflows/cleanup.yml` | **Cleanup Adblock**：仅手动清理（需确认短语） |
-| `requirements.txt` | 锁定的 Python 依赖版本 |
-| `README.md` | 本使用说明 |
+| `requirements.txt`              | 锁定的 Python 依赖版本                  |
+| `README.md`                     | 本使用说明                            |
 
 ## 前置条件
 
@@ -25,7 +25,7 @@
 2. GitHub 仓库启用 Actions，并配置下文 Secrets / Variables。
 3. 核对 Cloudflare Gateway 列表配额（以账号实际为准）：
    - 单列表条目：标准版 `1,000` / 企业版 `5,000`；账号列表数文档默认 `100`
-   - 当前 `Hagezi Pro`（240,778）+ `anti-AD`（112,191）并集去重后 **291,391** 个域名：
+   - 当前 `Hagezi Pro`（240,778）+ `anti-AD`（112,191）并集去重后 **291,391** 个域名：  
      `SYNC_CHUNK_SIZE=1000` → `292` 个列表；`5000` → `59` 个列表
 
 ## 获取 Cloudflare 凭据
@@ -41,7 +41,7 @@
 
 1. 打开 <https://dash.cloudflare.com/profile/api-tokens>（头像 → My Profile / Settings → API Tokens）。账户级令牌路径为 **Manage Account → Account API tokens**（需超级管理员），两者均可用。
 2. 点击 **Create Token** → **Start from scratch（自定义令牌）**，名称例如 `adblock-gateway`。
-3. 权限：**Account → Zero Trust → Edit**（即 `Zero Trust Write`），资源 **Include → 你的账号**；不需要 Zone 权限。
+3. 权限：**Account → Zero Trust → Edit**（即 `Zero Trust Write`），资源 **Include → 你的账号**；不需要 Zone 权限。  
    过期时间与 IP 过滤按需设置（GitHub runner 出口 IP 不固定，IP 过滤建议留空）。
 4. **Continue to summary → Create Token**，立即复制令牌（仅显示一次），保存为 GitHub Secret `CF_API_TOKEN`。
 
@@ -63,21 +63,22 @@ curl -sS "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT_ID/gateway/l
 
 ### Secrets（必填）
 
-| 名称 | 说明 |
-|---|---|
-| `CF_API_TOKEN` | Cloudflare API Token |
+| 名称              | 说明                    |
+| --------------- | --------------------- |
+| `CF_API_TOKEN`  | Cloudflare API Token  |
 | `CF_ACCOUNT_ID` | Cloudflare Account ID |
 
 ### Variables（可选，未配置或留空使用默认值）
 
-| 名称 | 默认值 | 说明 |
-|---|---|---|
-| `SYNC_NAME` | `auto_adblock` | 策略名与列表前缀基名：策略 `{SYNC_NAME}`、列表 `{SYNC_NAME}_list_0001`…；不能含空白、不能以下划线结尾、长度 ≤ 40 |
-| `SYNC_CHUNK_SIZE` | `1000` | 每个列表的域名数量，范围 `1`–`5000`（修改后建议配合一次 `SYNC_REBUILD=true`） |
-| `SYNC_TIMEOUT` | `30` | 单次 HTTP 请求超时（秒），必须 > 0 |
-| `SYNC_CONCURRENCY` | `5` | 并发 API 请求数，必须 > 0 |
-| `SYNC_CHECK_VERSIONS` | `true` | `true` 按上游版本头决定是否同步；`false` 每次运行都同步 |
-| `SYNC_REBUILD` | `false` | `true` 时删除现有策略与分片并全量重建 |
+| 名称                    | 默认值            | 说明                                                                                       |
+| --------------------- | -------------- | ---------------------------------------------------------------------------------------- |
+| `SYNC_NAME`           | `auto_adblock` | 策略名与列表前缀基名：策略 `{SYNC_NAME}`、列表 `{SYNC_NAME}_list_0001`…；不能含空白、不能以下划线结尾、长度 ≤ 40           |
+| `SYNC_CHUNK_SIZE`     | `1000`         | 每个列表的域名数量，范围 `1`–`5000`（修改后建议配合一次 `SYNC_REBUILD=true`）                                   |
+| `SYNC_MAX_LISTS`      | `0`            | 允许生成的列表数量上限，`0` 不限制；下次执行同步时按 `ceil(域名数 / SYNC_CHUNK_SIZE)` 预检，超出则报错中止（不截断域名，不创建/修改策略与分片） |
+| `SYNC_TIMEOUT`        | `30`           | 单次 HTTP 请求超时（秒），必须 > 0                                                                   |
+| `SYNC_CONCURRENCY`    | `5`            | 并发 API 请求数，必须 > 0                                                                        |
+| `SYNC_CHECK_VERSIONS` | `true`         | `true` 按上游版本头决定是否同步；`false` 每次运行都同步                                                      |
+| `SYNC_REBUILD`        | `false`        | `true` 时删除现有策略与分片并全量重建                                                                   |
 
 布尔值支持 `true/false`、`1/0`、`yes/no`、`on/off`。
 
@@ -92,8 +93,8 @@ curl -sS "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT_ID/gateway/l
 - `ubuntu-latest` + Python `3.14`，超时 `30` 分钟；步骤：checkout → setup-python → `pip install -r requirements.txt` → `python -u sync.py`
 - 环境变量：`CF_API_TOKEN`、`CF_ACCOUNT_ID` 及全部 `SYNC_*` Variables
 
-> 定时任务使用 UTC 且可能延迟，workflow 需在默认分支。
-> 全量重建：临时设 `SYNC_REBUILD=true` 手动运行一次 Sync Adblock，完成后改回 `false`。
+> 定时任务使用 UTC 且可能延迟，workflow 需在默认分支。  
+> 全量重建：临时设 `SYNC_REBUILD=true` 手动运行一次 Sync Adblock，完成后改回 `false`。  
 > 修改 `SYNC_CHUNK_SIZE` 后配合一次 `SYNC_REBUILD=true` 重组分片。
 
 ### Cleanup Adblock（`.github/workflows/cleanup.yml`）
@@ -130,7 +131,9 @@ sources:
 ```
 
 - `sources` 非空；`name` 非空且唯一、不能含 `;` 或 `=`；`urls` 非空且仅支持 http/https，按顺序回退
-- 列表内容：每行一个根域名，支持 `#` 注释；域名统一转小写去重；支持版本头 `# Version: X` 与 `#VER=X`
+- 列表内容：每行一个根域名，支持 `#` 注释；域名统一转小写去重；支持版本头 `# Version: X` 与 `#VER=X`  
+  |  |  |  |  
+  | --- | --- | --- |
 - 不支持 AdGuard / hosts / dnsmasq 语法（`||a.com^`、`*.a.com`、`0.0.0.0 a.com` 等）
 - 脚本启动时校验 `sources.yml`，错误会以中文提示退出 `1`
 
@@ -142,6 +145,7 @@ sources:
 4. 判断是否同步：`SYNC_REBUILD=true` / 禁用版本检查 / 策略不存在 / 优先级不符 / 任一源版本变化
 5. 同步：
    - 并发下载全部上游，解析并按并集去重排序；任一源不可用或为空立即中止
+   - 若 `SYNC_MAX_LISTS > 0` 且所需列表数超过上限，立即报错退出 `1`，不创建/修改策略与分片
    - 与现有分片做差异并通过 PATCH 增删；跨分片重复域名保留首次归属并清理其余副本
    - 目标减少时排空多余分片，分片数收敛到 `ceil(域名数 / SYNC_CHUNK_SIZE)`
    - 必要时新建分片（失败自动回滚已建分片并提示配额问题）
@@ -165,7 +169,7 @@ python -m pip install -r requirements.txt
 
 export CF_API_TOKEN="your-token"
 export CF_ACCOUNT_ID="your-account-id"
-# 可选：SYNC_NAME / SYNC_CHUNK_SIZE / SYNC_TIMEOUT / SYNC_CONCURRENCY / SYNC_CHECK_VERSIONS / SYNC_REBUILD
+# 可选：SYNC_NAME / SYNC_CHUNK_SIZE / SYNC_MAX_LISTS / SYNC_TIMEOUT / SYNC_CONCURRENCY / SYNC_CHECK_VERSIONS / SYNC_REBUILD
 
 python -u sync.py
 echo $?
@@ -173,21 +177,22 @@ echo $?
 
 ## 退出码与故障排查
 
-| 退出码 | 含义 |
-|---|---|
-| `0` | 成功或上游版本未变化 |
+| 退出码 | 含义                         |
+| --- | -------------------------- |
+| `0` | 成功或上游版本未变化                 |
 | `1` | 配置错误、上游不可用/为空、API 失败、清理失败等 |
 
-| 现象 | 排查 |
-|---|---|
-| `缺少环境变量: ...` / `CF_ACCOUNT_ID 应为 32 位十六进制` / `CF_API_TOKEN 不能包含空白` | 重新配置 Secrets，确保非空、无空格换行、不是 Zone ID |
-| `SYNC_* 必须为整数/true 或 false` / `SYNC_NAME` 校验错误 | 检查 Repository Variables，留空即用默认值 |
-| `sources.yml` 相关错误 | 检查 YAML 缩进、`sources` 非空、`name` 唯一、`urls` 为 http/https |
-| HTTP `401/403` | 检查 Token 权限是否 `Zero Trust Edit`、Account ID 是否一致 |
-| `2017 Maximum number of lists reached` | 账号列表配额不足：清理旧列表/提升配额；或确认单列表上限后调大 `SYNC_CHUNK_SIZE`（企业版 5000 条/列表） |
-| `策略表达式长度 ... 超过 140000` | 调大 `SYNC_CHUNK_SIZE` 减少分片数 |
-| 版本未变化但没有同步 | 确认上游是否更新版本号；强制同步用 `SYNC_REBUILD=true` 或 `SYNC_CHECK_VERSIONS=false` |
-| 孤儿清理失败退出 1 | 查看日志；被其它策略引用的列表会自动保留 |
+| 现象                                                                  | 排查                                                                  |
+| ------------------------------------------------------------------- | ------------------------------------------------------------------- |
+| `缺少环境变量: ...` / `CF_ACCOUNT_ID 应为 32 位十六进制` / `CF_API_TOKEN 不能包含空白` | 重新配置 Secrets，确保非空、无空格换行、不是 Zone ID                                  |
+| `SYNC_* 必须为整数/true 或 false` / `SYNC_NAME` 校验错误                      | 检查 Repository Variables，留空即用默认值                                     |
+| `sources.yml` 相关错误                                                  | 检查 YAML 缩进、`sources` 非空、`name` 唯一、`urls` 为 http/https               |
+| HTTP `401/403`                                                      | 检查 Token 权限是否 `Zero Trust Edit`、Account ID 是否一致                     |
+| `2017 Maximum number of lists reached`                              | 账号列表配额不足：清理旧列表/提升配额；或确认单列表上限后调大 `SYNC_CHUNK_SIZE`（企业版 5000 条/列表）    |
+| `超过 SYNC_MAX_LISTS=...`                                             | 计算出的列表数超过设定上限：调大 `SYNC_CHUNK_SIZE`、减少上游来源，或调高 `SYNC_MAX_LISTS`      |
+| `策略表达式长度 ... 超过 140000`                                             | 调大 `SYNC_CHUNK_SIZE` 减少分片数                                          |
+| 版本未变化但没有同步                                                          | 确认上游是否更新版本号；强制同步用 `SYNC_REBUILD=true` 或 `SYNC_CHECK_VERSIONS=false` |
+| 孤儿清理失败退出 1                                                          | 查看日志；被其它策略引用的列表会自动保留                                                |
 
 ## 资源命名与边界
 
