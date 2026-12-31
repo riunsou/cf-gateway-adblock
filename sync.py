@@ -279,13 +279,16 @@ def load_targets(config: Config, sources: Sequence[Source]) -> tuple[list[str], 
     log.info("合并去重后共 %s 个域名", f"{len(merged):,}")
     domains = sorted(merged)
     if config.max_lists > 0:
-        needed = max(1, math.ceil(len(domains) / config.chunk_size))
-        if needed > config.max_lists:
-            raise CloudflareAPIError(
-                f"按 SYNC_CHUNK_SIZE={config.chunk_size} 需要 {needed} 个列表，"
-                f"超过 SYNC_MAX_LISTS={config.max_lists}（共 {len(domains):,} 个域名）；"
-                "请调大 SYNC_CHUNK_SIZE、减少上游来源或提高上限"
+        limit = config.max_lists * config.chunk_size
+        if len(domains) > limit:
+            dropped = domains[limit:]
+            log.warning(
+                "域名总数 %s 超过列表上限 %s（SYNC_MAX_LISTS=%s × SYNC_CHUNK_SIZE=%s），"
+                "按字典序保留前 %s 个，丢弃 %s 个域名（示例: %s）",
+                f"{len(domains):,}", f"{limit:,}", config.max_lists, config.chunk_size,
+                f"{limit:,}", f"{len(dropped):,}", ", ".join(dropped[:5]),
             )
+            domains = domains[:limit]
     return domains, versions
 
 
