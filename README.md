@@ -70,15 +70,15 @@ curl -sS "https://api.cloudflare.com/client/v4/accounts/$CF_ACCOUNT_ID/gateway/l
 
 ### Variables（可选，未配置或留空使用默认值）
 
-| 名称                    | 默认值            | 说明                                                                                       |
-| --------------------- | -------------- | ---------------------------------------------------------------------------------------- |
-| `SYNC_NAME`           | `auto_adblock` | 策略名与列表前缀基名：策略 `{SYNC_NAME}`、列表 `{SYNC_NAME}_list_0001`…；不能含空白、不能以下划线结尾、长度 ≤ 40           |
-| `SYNC_CHUNK_SIZE`     | `1000`         | 每个列表的域名数量，范围 `1`–`5000`（修改后建议配合一次 `SYNC_REBUILD=true`）                                   |
-| `SYNC_MAX_LISTS`      | `0`            | 允许生成的列表数量上限，`0` 不限制；下次执行同步时按 `ceil(域名数 / SYNC_CHUNK_SIZE)` 预检，超出则报错中止（不截断域名，不创建/修改策略与分片） |
-| `SYNC_TIMEOUT`        | `30`           | 单次 HTTP 请求超时（秒），必须 > 0                                                                   |
-| `SYNC_CONCURRENCY`    | `5`            | 并发 API 请求数，必须 > 0                                                                        |
-| `SYNC_CHECK_VERSIONS` | `true`         | `true` 按上游版本头决定是否同步；`false` 每次运行都同步                                                      |
-| `SYNC_REBUILD`        | `false`        | `true` 时删除现有策略与分片并全量重建                                                                   |
+| 名称                    | 默认值            | 说明                                                                                         |
+| --------------------- | -------------- | ------------------------------------------------------------------------------------------ |
+| `SYNC_NAME`           | `auto_adblock` | 策略名与列表前缀基名：策略 `{SYNC_NAME}`、列表 `{SYNC_NAME}_list_0001`…；不能含空白、不能以下划线结尾、长度 ≤ 40             |
+| `SYNC_CHUNK_SIZE`     | `1000`         | 每个列表的域名数量，范围 `1`–`5000`（修改后建议配合一次 `SYNC_REBUILD=true`）                                     |
+| `SYNC_MAX_LISTS`      | `0`            | 允许生成的列表数量上限，`0` 不限制；超出 `SYNC_MAX_LISTS × SYNC_CHUNK_SIZE` 时按字典序截断尾部域名并输出 WARNING（含丢弃数量与示例） |
+| `SYNC_TIMEOUT`        | `30`           | 单次 HTTP 请求超时（秒），必须 > 0                                                                     |
+| `SYNC_CONCURRENCY`    | `5`            | 并发 API 请求数，必须 > 0                                                                          |
+| `SYNC_CHECK_VERSIONS` | `true`         | `true` 按上游版本头决定是否同步；`false` 每次运行都同步                                                        |
+| `SYNC_REBUILD`        | `false`        | `true` 时删除现有策略与分片并全量重建                                                                     |
 
 布尔值支持 `true/false`、`1/0`、`yes/no`、`on/off`。
 
@@ -145,7 +145,7 @@ sources:
 4. 判断是否同步：`SYNC_REBUILD=true` / 禁用版本检查 / 策略不存在 / 优先级不符 / 任一源版本变化
 5. 同步：
    - 并发下载全部上游，解析并按并集去重排序；任一源不可用或为空立即中止
-   - 若 `SYNC_MAX_LISTS > 0` 且所需列表数超过上限，立即报错退出 `1`，不创建/修改策略与分片
+   - 若 `SYNC_MAX_LISTS > 0` 且域名数超过 `SYNC_MAX_LISTS × SYNC_CHUNK_SIZE`：按字典序保留前 `上限` 个域名，丢弃其余域名并输出 WARNING（含丢弃数量与示例域名）
    - 与现有分片做差异并通过 PATCH 增删；跨分片重复域名保留首次归属并清理其余副本
    - 目标减少时排空多余分片，分片数收敛到 `ceil(域名数 / SYNC_CHUNK_SIZE)`
    - 必要时新建分片（失败自动回滚已建分片并提示配额问题）
@@ -182,17 +182,17 @@ echo $?
 | `0` | 成功或上游版本未变化                 |
 | `1` | 配置错误、上游不可用/为空、API 失败、清理失败等 |
 
-| 现象                                                                  | 排查                                                                  |
-| ------------------------------------------------------------------- | ------------------------------------------------------------------- |
-| `缺少环境变量: ...` / `CF_ACCOUNT_ID 应为 32 位十六进制` / `CF_API_TOKEN 不能包含空白` | 重新配置 Secrets，确保非空、无空格换行、不是 Zone ID                                  |
-| `SYNC_* 必须为整数/true 或 false` / `SYNC_NAME` 校验错误                      | 检查 Repository Variables，留空即用默认值                                     |
-| `sources.yml` 相关错误                                                  | 检查 YAML 缩进、`sources` 非空、`name` 唯一、`urls` 为 http/https               |
-| HTTP `401/403`                                                      | 检查 Token 权限是否 `Zero Trust Edit`、Account ID 是否一致                     |
-| `2017 Maximum number of lists reached`                              | 账号列表配额不足：清理旧列表/提升配额；或确认单列表上限后调大 `SYNC_CHUNK_SIZE`（企业版 5000 条/列表）    |
-| `超过 SYNC_MAX_LISTS=...`                                             | 计算出的列表数超过设定上限：调大 `SYNC_CHUNK_SIZE`、减少上游来源，或调高 `SYNC_MAX_LISTS`      |
-| `策略表达式长度 ... 超过 140000`                                             | 调大 `SYNC_CHUNK_SIZE` 减少分片数                                          |
-| 版本未变化但没有同步                                                          | 确认上游是否更新版本号；强制同步用 `SYNC_REBUILD=true` 或 `SYNC_CHECK_VERSIONS=false` |
-| 孤儿清理失败退出 1                                                          | 查看日志；被其它策略引用的列表会自动保留                                                |
+| 现象                                                                  | 排查                                                                                       |
+| ------------------------------------------------------------------- | ---------------------------------------------------------------------------------------- |
+| `缺少环境变量: ...` / `CF_ACCOUNT_ID 应为 32 位十六进制` / `CF_API_TOKEN 不能包含空白` | 重新配置 Secrets，确保非空、无空格换行、不是 Zone ID                                                       |
+| `SYNC_* 必须为整数/true 或 false` / `SYNC_NAME` 校验错误                      | 检查 Repository Variables，留空即用默认值                                                          |
+| `sources.yml` 相关错误                                                  | 检查 YAML 缩进、`sources` 非空、`name` 唯一、`urls` 为 http/https                                    |
+| HTTP `401/403`                                                      | 检查 Token 权限是否 `Zero Trust Edit`、Account ID 是否一致                                          |
+| `2017 Maximum number of lists reached`                              | 账号列表配额不足：清理旧列表/提升配额；或确认单列表上限后调大 `SYNC_CHUNK_SIZE`（企业版 5000 条/列表）                         |
+| `域名总数 ... 超过列表上限 ...`（WARNING）                                      | 触发 `SYNC_MAX_LISTS` 截断，被丢弃的域名不再拦截；如需完整拦截请调大 `SYNC_CHUNK_SIZE`、减少上游来源或提高 `SYNC_MAX_LISTS` |
+| `策略表达式长度 ... 超过 140000`                                             | 调大 `SYNC_CHUNK_SIZE` 减少分片数                                                               |
+| 版本未变化但没有同步                                                          | 确认上游是否更新版本号；强制同步用 `SYNC_REBUILD=true` 或 `SYNC_CHECK_VERSIONS=false`                      |
+| 孤儿清理失败退出 1                                                          | 查看日志；被其它策略引用的列表会自动保留                                                                     |
 
 ## 资源命名与边界
 
