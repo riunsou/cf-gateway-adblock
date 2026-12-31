@@ -5,12 +5,12 @@
 # sources 顺序即优先级：第一个来源为基础列表，后续来源仅追加未重合域名；
 # 达到 SYNC_MAX_LISTS 上限后会跳过后续来源的数据读取
 sources:
-  - name: Hagezi Pro
+  - name: Hagezi Pro Plus
     urls:
-      - https://hagezi-mirror.dnsbunker.org/wildcard/pro-onlydomains.txt
-      - https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/pro-onlydomains.txt
-      - https://gitlab.com/hagezi/mirror/-/raw/main/dns-blocklists/wildcard/pro-onlydomains.txt
-      - https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/pro-onlydomains.txt
+      - https://hagezi-mirror.dnsbunker.org/wildcard/pro.plus-onlydomains.txt
+      - https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/pro.plus-onlydomains.txt
+      - https://gitlab.com/hagezi/mirror/-/raw/main/dns-blocklists/wildcard/pro.plus-onlydomains.txt
+      - https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/pro.plus-onlydomains.txt
 
   # 手动维护的拦截域名：每行一个域名，# 开头为注释；空文件视为空列表
   - name: Manual
