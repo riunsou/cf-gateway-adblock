@@ -87,6 +87,7 @@ class Config:
     timeout: int = 30
     concurrency: int = 5
     chunk_size: int = CHUNK_SIZE
+    max_lists: int = 0
     name: str = DEFAULT_NAME
     rebuild: bool = False
     check_versions: bool = True
@@ -113,12 +114,15 @@ class Config:
         timeout = _env_int("SYNC_TIMEOUT", 30)
         concurrency = _env_int("SYNC_CONCURRENCY", 5)
         chunk_size = _env_int("SYNC_CHUNK_SIZE", CHUNK_SIZE)
+        max_lists = _env_int("SYNC_MAX_LISTS", 0)
         if timeout <= 0:
             raise SystemExit("环境变量 SYNC_TIMEOUT 必须大于 0")
         if concurrency <= 0:
             raise SystemExit("环境变量 SYNC_CONCURRENCY 必须大于 0")
         if not 1 <= chunk_size <= MAX_CHUNK_SIZE:
             raise SystemExit(f"环境变量 SYNC_CHUNK_SIZE 必须在 1-{MAX_CHUNK_SIZE} 之间")
+        if max_lists < 0:
+            raise SystemExit("环境变量 SYNC_MAX_LISTS 不能小于 0（0 表示不限制）")
 
         name = os.environ.get("SYNC_NAME", "").strip() or DEFAULT_NAME
         if any(char.isspace() for char in name):
@@ -134,6 +138,7 @@ class Config:
             timeout=timeout,
             concurrency=concurrency,
             chunk_size=chunk_size,
+            max_lists=max_lists,
             name=name,
             rebuild=_env_bool("SYNC_REBUILD", False),
             check_versions=_env_bool("SYNC_CHECK_VERSIONS", True),
@@ -272,7 +277,16 @@ def load_targets(config: Config, sources: Sequence[Source]) -> tuple[list[str], 
             raise CloudflareAPIError(f"{bl.name}: 源内容为空，中止同步以防误删")
         merged.update(domains)
     log.info("合并去重后共 %s 个域名", f"{len(merged):,}")
-    return sorted(merged), versions
+    domains = sorted(merged)
+    if config.max_lists > 0:
+        needed = max(1, math.ceil(len(domains) / config.chunk_size))
+        if needed > config.max_lists:
+            raise CloudflareAPIError(
+                f"按 SYNC_CHUNK_SIZE={config.chunk_size} 需要 {needed} 个列表，"
+                f"超过 SYNC_MAX_LISTS={config.max_lists}（共 {len(domains):,} 个域名）；"
+                "请调大 SYNC_CHUNK_SIZE、减少上游来源或提高上限"
+            )
+    return domains, versions
 
 
 # ── 策略描述与版本记录 ───────────────────────────────────────────────────────
