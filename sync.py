@@ -10,6 +10,7 @@ Original script by SeriousHoax (MIT).
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import logging
 import math
 import os
@@ -17,7 +18,6 @@ import re
 import sys
 import time
 from collections import defaultdict
-from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Optional, Sequence
@@ -48,8 +48,9 @@ POLICY_PRIORITY = 10000
 
 # Hagezi 与 anti-AD 的版本头格式
 VERSION_HEADERS = ("# Version:", "#VER=")
-# 从策略描述中提取版本信息
+# 从策略描述中提取版本信息与列表上限
 VERSION_RE = re.compile(r",\s*Version:\s*(.+)$")
+LIMIT_RE = re.compile(r"Limit:\s*max_lists=(\d+)")
 DOMAIN_RE = re.compile(r"(?i)^([a-z0-9]+(-+[a-z0-9]+)*\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$")
 
 
@@ -147,14 +148,20 @@ class Config:
 
 @dataclass(frozen=True)
 class Source:
-    """一个上游域名源；urls 按顺序尝试，第一个可用地址即停止。"""
+    """一个域名来源：urls 为远程地址（按顺序回退），file 为同目录本地文件，二者互斥。"""
 
     name: str
-    urls: tuple[str, ...]
+    urls: tuple[str, ...] = ()
+    file: Optional[str] = None
 
 
 # 上游配置文件固定放在脚本同目录下
 SOURCES_FILE = Path(__file__).with_name("sources.yml")
+
+
+def local_version(content: str) -> str:
+    """本地文件来源使用内容 SHA256 前 12 位作为版本号。"""
+    return hashlib.sha256(content.encode("utf-8")).hexdigest()[:12]
 
 
 def load_sources(path: Path = SOURCES_FILE) -> tuple[Source, ...]:
@@ -176,13 +183,27 @@ def load_sources(path: Path = SOURCES_FILE) -> tuple[Source, ...]:
             raise CloudflareAPIError(f"{path}: sources 第 {index} 项必须是映射")
         name = item.get("name")
         urls = item.get("urls")
+        file_value = item.get("file")
         if not isinstance(name, str) or not name.strip():
             raise CloudflareAPIError(f"{path}: sources 第 {index} 项缺少有效的 name")
         name = name.strip()
         if ";" in name or "=" in name:
             raise CloudflareAPIError(f"{path}: 源名称不能包含 ';' 或 '=': {name}")
+        if urls is not None and file_value is not None:
+            raise CloudflareAPIError(f"{path}: 源 {name} 不能同时配置 urls 与 file")
+        if file_value is not None:
+            if not isinstance(file_value, str) or not file_value.strip():
+                raise CloudflareAPIError(f"{path}: 源 {name} 的 file 必须是非空相对路径")
+            file_value = file_value.strip()
+            rel = Path(file_value)
+            if rel.is_absolute() or ".." in rel.parts:
+                raise CloudflareAPIError(f"{path}: 源 {name} 的 file 必须是同目录下的相对路径")
+            if not (path.parent / rel).is_file():
+                raise CloudflareAPIError(f"{path}: 源 {name} 的 file 文件不存在: {file_value}")
+            sources.append(Source(name=name, file=file_value))
+            continue
         if not isinstance(urls, list) or not urls or not all(isinstance(url, str) for url in urls):
-            raise CloudflareAPIError(f"{path}: 源 {name} 必须配置非空的 urls 列表")
+            raise CloudflareAPIError(f"{path}: 源 {name} 必须配置非空的 urls 列表或 file")
         cleaned = [url.strip() for url in urls]
         if any(not url.startswith(("http://", "https://")) for url in cleaned):
             raise CloudflareAPIError(f"{path}: 源 {name} 的 urls 仅支持 http/https 地址")
@@ -197,7 +218,15 @@ def load_sources(path: Path = SOURCES_FILE) -> tuple[Source, ...]:
 
 
 def download_source(bl: Source, timeout: int) -> Optional[str]:
-    """依次尝试主地址与备用地址，返回列表全文。"""
+    """本地来源读取文件；远程来源依次尝试主地址与备用地址，返回列表全文。"""
+    if bl.file:
+        path = SOURCES_FILE.parent / bl.file
+        log.info("读取本地来源 %s: %s", bl.name, path)
+        try:
+            return path.read_text(encoding="utf-8")
+        except (OSError, UnicodeError) as exc:
+            log.warning("读取本地来源失败 (%s): %s", path, exc)
+            return None
     for index, url in enumerate(bl.urls, 1):
         log.info("下载 %s (%s/%s): %s", bl.name, index, len(bl.urls), url)
         try:
@@ -219,7 +248,14 @@ def _header_version(line: str) -> Optional[str]:
 
 
 def fetch_remote_version(bl: Source, timeout: int) -> Optional[str]:
-    """流式读取列表头部，只取版本号，避免下载整份列表。"""
+    """本地来源按内容哈希取版本；远程来源流式读取头部版本号。"""
+    if bl.file:
+        try:
+            content = (SOURCES_FILE.parent / bl.file).read_text(encoding="utf-8")
+        except (OSError, UnicodeError) as exc:
+            log.warning("读取本地来源失败 (%s): %s", bl.file, exc)
+            return None
+        return local_version(content)
     for url in bl.urls:
         try:
             with requests.get(url, timeout=timeout, stream=True) as response:
@@ -258,38 +294,65 @@ def chunks(items: Sequence[str], size: int = CHUNK_SIZE) -> list[list[str]]:
 
 
 def load_targets(config: Config, sources: Sequence[Source]) -> tuple[list[str], dict[str, str]]:
-    """并发下载全部上游并合并去重，返回排序后的域名与各源版本号。"""
-    log.info("开始并发下载 %s 个上游源...", len(sources))
-    with ThreadPoolExecutor(max_workers=max(1, len(sources))) as pool:
-        futures = [pool.submit(download_source, source, config.timeout) for source in sources]
-        contents = [future.result() for future in futures]
-    log.info("上游下载完成，开始解析与合并...")
-
-    merged: set[str] = set()
+    """按 sources.yml 顺序合并：首个来源为基准，后续来源仅追加未重合域名，达上限后跳过后续列表下载。"""
+    log.info("按顺序处理 %s 个上游源...", len(sources))
+    cap = config.max_lists * config.chunk_size if config.max_lists > 0 else None
+    selected: set[str] = set()
     versions: dict[str, str] = {}
-    for bl, content in zip(sources, contents):
+    total_discarded = 0
+    dropped_examples: list[str] = []
+    skipped_sources: list[str] = []
+
+    for index, source in enumerate(sources):
+        if cap is not None and len(selected) >= cap and index > 0:
+            version = fetch_remote_version(source, config.timeout) or "unknown"
+            versions[source.name] = version
+            skipped_sources.append(source.name)
+            log.warning("%s: 已达上限 %s，跳过该来源的数据读取（版本 %s）",
+                        source.name, f"{cap:,}", version)
+            continue
+
+        content = download_source(source, config.timeout)
         if content is None:
-            raise CloudflareAPIError(f"{bl.name}: 所有上游地址均不可用")
+            raise CloudflareAPIError(f"{source.name}: 上游地址不可用或本地文件读取失败")
         domains, version = parse_source(content)
-        versions[bl.name] = version or "unknown"
-        log.info("%s: %s 个域名，版本 %s", bl.name, f"{len(domains):,}", versions[bl.name])
-        if not domains:
-            raise CloudflareAPIError(f"{bl.name}: 源内容为空，中止同步以防误删")
-        merged.update(domains)
-    log.info("合并去重后共 %s 个域名", f"{len(merged):,}")
-    domains = sorted(merged)
-    if config.max_lists > 0:
-        limit = config.max_lists * config.chunk_size
-        if len(domains) > limit:
-            dropped = domains[limit:]
-            log.warning(
-                "域名总数 %s 超过列表上限 %s（SYNC_MAX_LISTS=%s × SYNC_CHUNK_SIZE=%s），"
-                "按字典序保留前 %s 个，丢弃 %s 个域名（示例: %s）",
-                f"{len(domains):,}", f"{limit:,}", config.max_lists, config.chunk_size,
-                f"{limit:,}", f"{len(dropped):,}", ", ".join(dropped[:5]),
-            )
-            domains = domains[:limit]
-    return domains, versions
+        if source.file:
+            version = local_version(content)
+        versions[source.name] = version or "unknown"
+        log.info("%s: 解析 %s 个域名，版本 %s",
+                 source.name, f"{len(domains):,}", versions[source.name])
+        if not domains and not source.file:
+            raise CloudflareAPIError(f"{source.name}: 源内容为空，中止同步以防误删")
+
+        duplicate = added = discarded = 0
+        for domain in domains:
+            if domain in selected:
+                duplicate += 1
+                continue
+            if cap is not None and len(selected) >= cap:
+                discarded += 1
+                if len(dropped_examples) < 5:
+                    dropped_examples.append(domain)
+                continue
+            selected.add(domain)
+            added += 1
+        total_discarded += discarded
+        log.info("%s: 输入 %s，重合舍弃 %s，新增 %s，超限舍弃 %s",
+                 source.name, f"{len(domains):,}", f"{duplicate:,}",
+                 f"{added:,}", f"{discarded:,}")
+
+    log.info("合并完成: 共保留 %s 个唯一域名", f"{len(selected):,}")
+    if cap is not None and (total_discarded or skipped_sources):
+        detail = []
+        if total_discarded:
+            detail.append(f"超限丢弃 {total_discarded:,} 个域名")
+        if dropped_examples:
+            detail.append(f"示例: {', '.join(dropped_examples)}")
+        if skipped_sources:
+            detail.append(f"跳过来源: {', '.join(skipped_sources)}")
+        log.warning("已达到列表上限 %s（SYNC_MAX_LISTS=%s × SYNC_CHUNK_SIZE=%s）；%s",
+                    f"{cap:,}", config.max_lists, config.chunk_size, "；".join(detail))
+    return sorted(selected), versions
 
 
 # ── 策略描述与版本记录 ───────────────────────────────────────────────────────
@@ -314,12 +377,17 @@ def decode_versions(description: Optional[str]) -> dict[str, str]:
 
 
 def describe_policy(sources: Sequence[Source], list_count: int, domain_count: int,
-                    versions: dict[str, str]) -> str:
+                    versions: dict[str, str], max_lists: int) -> str:
     names = " + ".join(source.name for source in sources)
     return (
         f"Block domains from {names} ({list_count} lists, {domain_count} domains), "
-        f"Version: {encode_versions(versions)}"
+        f"Limit: max_lists={max_lists}, Version: {encode_versions(versions)}"
     )
+
+
+def decode_max_lists(description: Optional[str]) -> Optional[int]:
+    match = LIMIT_RE.search(description or "")
+    return int(match.group(1)) if match else None
 
 
 def update_reason(rules: Sequence[dict], config: Config,
@@ -351,6 +419,10 @@ def update_reason(rules: Sequence[dict], config: Config,
             if known.get(name) != version
         ]
         return f"版本变化 ({'; '.join(changed)})", versions
+
+    known_max_lists = decode_max_lists(policy.get("description"))
+    if known_max_lists != config.max_lists:
+        return f"列表上限变化 {known_max_lists} -> {config.max_lists}", versions
 
     if policy.get("precedence") != POLICY_PRIORITY:
         return f"优先级变化 {policy.get('precedence')} -> {POLICY_PRIORITY}", versions
@@ -648,7 +720,8 @@ async def upsert_policy(api: GatewayAPI, list_ids: Sequence[str], domain_count: 
         )
     payload = {
         "action": "block",
-        "description": describe_policy(sources, len(list_ids), domain_count, versions),
+        "description": describe_policy(sources, len(list_ids), domain_count, versions,
+                                       config.max_lists),
         "enabled": True,
         "filters": ["dns"],
         "name": config.name,
