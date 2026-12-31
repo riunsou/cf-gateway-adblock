@@ -1,0 +1,12 @@
+# 手动维护的拦截域名：每行一个根域名或子域名，支持 # 注释
+# 空文件（或仅注释）表示手动清单为空
+# 示例：
+# manual-ad.example.com
+# tracker.example.net
+ytadsdk.radio.cn
+ytadevent.radio.cn
+adxbiz.radio.cn
+reportapp.radio.cn
+replog.radio.cn
+reportv2.radio.cn
+reporth5.radio.cn
