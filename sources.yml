@@ -1,13 +1,21 @@
 # 上游域名黑名单配置
 # name: 源名称，必须唯一，会写入策略描述与日志
 # urls: 按顺序尝试，首个可访问地址即停止；仅支持纯域名单（每行一个域名）
+# file: 同目录本地文件路径，与 urls 二选一
+# sources 顺序即优先级：第一个来源为基础列表，后续来源仅追加未重合域名；
+# 达到 SYNC_MAX_LISTS 上限后会跳过后续来源的数据读取
 sources:
-  - name: Hagezi Pro Plus
+  - name: Hagezi Pro
     urls:
-      - https://hagezi-mirror.dnsbunker.org/wildcard/pro.plus-onlydomains.txt
-      - https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/pro.plus-onlydomains.txt
-      - https://gitlab.com/hagezi/mirror/-/raw/main/dns-blocklists/wildcard/pro.plus-onlydomains.txt
-      - https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/pro.plus-onlydomains.txt
+      - https://hagezi-mirror.dnsbunker.org/wildcard/pro-onlydomains.txt
+      - https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/pro-onlydomains.txt
+      - https://gitlab.com/hagezi/mirror/-/raw/main/dns-blocklists/wildcard/pro-onlydomains.txt
+      - https://cdn.jsdelivr.net/gh/hagezi/dns-blocklists@latest/wildcard/pro-onlydomains.txt
+
+  # 手动维护的拦截域名：每行一个域名，# 开头为注释；空文件视为空列表
+  - name: Manual
+    file: manual_domains.txt
+
   # 中文站点与 App 广告补充
   - name: anti-AD
     urls:
